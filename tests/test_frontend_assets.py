@@ -43,6 +43,24 @@ class TestFrontendAssets(unittest.TestCase):
         ]:
             self.assertIn(hook, html)
 
+    def test_pwa_caching_and_interaction_regressions(self) -> None:
+        sw_js = (PUBLIC_DIR / "sw.js").read_text(encoding="utf-8")
+        self.assertIn("DATA_CACHE_KEY = './data.json'", sw_js)
+        self.assertIn("if (!resp.ok)", sw_js)
+        self.assertIn("c.put(DATA_CACHE_KEY, clone)", sw_js)
+        self.assertIn("c.match(DATA_CACHE_KEY)", sw_js)
+
+        board_js = (PUBLIC_DIR / "board.js").read_text(encoding="utf-8")
+        self.assertIn("pointercancel", board_js)
+        self.assertIn("_clearDragGhost", board_js)
+        self.assertIn("e.isPrimary", board_js)
+
+        app_js = (PUBLIC_DIR / "app.js").read_text(encoding="utf-8")
+        self.assertIn("clearGateTimer()", app_js)
+        self.assertIn("snapBoardToPuzzleTarget", app_js)
+        self.assertIn("solvedWithUci", app_js)
+        self.assertNotIn("data.json?t=", app_js)
+
     def test_published_data_json_contract_and_complete_candidates(self) -> None:
         data = json.loads((PUBLIC_DIR / "data.json").read_text(encoding="utf-8"))
         self.assertEqual(data.get("schema_version"), 1)
@@ -66,7 +84,10 @@ class TestFrontendAssets(unittest.TestCase):
                 f"Puzzle {pz['id']} candidate set does not match python-chess legal_moves!",
             )
             self.assertIn(pz["best_uci"], pz["candidates"])
-            self.assertTrue(pz["candidates"][pz["best_uci"]]["ok"])
+            best_cand = pz["candidates"][pz["best_uci"]]
+            self.assertTrue(best_cand["ok"])
+            self.assertEqual(pz["solution"]["text"], best_cand["why"])
+            self.assertEqual(pz["solution"]["pv_san"], best_cand["pv"])
             self.assertIn(pz["played_uci"], pz["candidates"])
             self.assertFalse(pz["candidates"][pz["played_uci"]]["ok"])
             self.assertTrue(pz["solution"]["text"])

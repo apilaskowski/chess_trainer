@@ -1,4 +1,5 @@
-const CACHE_NAME = 'chess-trainer-dojo-v1';
+const CACHE_NAME = 'chess-trainer-dojo-v2';
+const DATA_CACHE_KEY = './data.json';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -27,17 +28,29 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  // Network-first for data.json so fresh puzzles always appear when online
-  if (url.pathname.endsWith('data.json')) {
+  // Network-first for data.json normalized to a single canonical cache key
+  if (url.pathname.endsWith('/data.json') || url.pathname.endsWith('data.json')) {
     event.respondWith(
       fetch(event.request)
         .then((resp) => {
+          if (!resp.ok) {
+            throw new Error(`Bad status ${resp.status}`);
+          }
           const clone = resp.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+          caches.open(CACHE_NAME).then((c) => c.put(DATA_CACHE_KEY, clone));
           return resp;
         })
-        .catch(() => caches.match(event.request))
+        .catch(() =>
+          caches.open(CACHE_NAME).then((c) => c.match(DATA_CACHE_KEY)).then((cached) => {
+            if (cached) return cached;
+            return new Response(JSON.stringify({ error: 'offline' }), {
+              status: 503,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          })
+        )
     );
     return;
   }

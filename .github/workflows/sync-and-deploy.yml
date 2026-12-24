@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   sync-and-deploy:
@@ -40,16 +40,23 @@ jobs:
         run: |
           python -m unittest discover -s tests -v
 
-      - name: Restore Chess.com archive & analyzed-game cache
+      - name: Restore Chess.com monthly archive cache
         if: github.event_name != 'pull_request'
         uses: actions/cache@v4
         with:
-          path: |
-            cache/monthly
-            cache/analyzed_games.json
-          key: chess-dojo-cache-${{ github.run_id }}
+          path: cache/monthly
+          key: chess-monthly-archives-${{ github.run_id }}
           restore-keys: |
-            chess-dojo-cache-
+            chess-monthly-archives-
+
+      - name: Restore analyzed-games puzzle cache
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: cache/analyzed_games.json
+          key: chess-dojo-analyzed-${{ hashFiles('src/analyzer.py', 'src/motif_explainer.py', 'src/config.py', 'cache/analyzed_games.json') }}-${{ github.run_id }}
+          restore-keys: |
+            chess-dojo-analyzed-${{ hashFiles('src/analyzer.py', 'src/motif_explainer.py', 'src/config.py', 'cache/analyzed_games.json') }}-
 
       - name: Sync latest Chess.com games & rebuild static payload
         if: github.event_name != 'pull_request'

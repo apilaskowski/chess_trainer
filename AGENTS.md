@@ -22,10 +22,10 @@ This document defines architecture invariants, coaching rules, and mandatory exe
 ## 2. Mandatory Execution Boundaries & Git Workflow
 
 1. **Docker Sandbox Runner**:
-   - Never run shell commands, Python scripts, Stockfish, or Git commands directly on the host. Always prefix with `sandbox-run`:
+   - Never run shell commands, Python scripts, Stockfish, or Git commands directly on the host. Always prefix with `sandbox-run` (using a virtualenv with `chess` installed):
      ```bash
-     sandbox-run /app/workspace/chess_coach/.venv/bin/python -m unittest discover -s tests -v
-     sandbox-run /app/workspace/chess_coach/.venv/bin/python src/build_site.py
+     sandbox-run python3 -m unittest discover -s tests -v
+     sandbox-run python3 src/build_site.py
      ```
 2. **Git & GitHub Identity**:
    - Authenticate strictly as `apilaskowski-agent` via `/run/agent-git/id_ed25519`:

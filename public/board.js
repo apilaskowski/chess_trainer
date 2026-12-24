@@ -65,12 +65,38 @@
       this.boardEl.appendChild(this.promoModal);
       this.container.appendChild(this.boardEl);
 
+      this.promoModal.addEventListener('click', (e) => {
+        if (e.target === this.promoModal) {
+          e.stopPropagation();
+          this.promoModal.classList.add('hidden');
+          this.render();
+        }
+      });
+
       this.boardEl.addEventListener('pointerdown', (e) => this._onPointerDown(e));
       window.addEventListener('pointermove', (e) => this._onPointerMove(e));
       window.addEventListener('pointerup', (e) => this._onPointerUp(e));
+      window.addEventListener('pointercancel', (e) => this._onPointerCancel(e));
+      window.addEventListener('blur', () => this._clearDragGhost());
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !this.promoModal.classList.contains('hidden')) {
+          this.promoModal.classList.add('hidden');
+          this.render();
+        }
+      });
+    }
+
+    _clearDragGhost() {
+      if (this.dragging) {
+        if (this.dragging.ghostEl) {
+          this.dragging.ghostEl.remove();
+        }
+        this.dragging = null;
+      }
     }
 
     setPosition({ state, orientation, candidates, interactive, lastMove, checkSq, arrows }) {
+      this._clearDragGhost();
       if (state) this.state = state;
       if (orientation) this.orientation = orientation;
       if (candidates !== undefined) this.candidates = candidates || {};
@@ -86,7 +112,9 @@
     setInteractive(flag) {
       this.interactive = flag;
       if (!flag) {
+        this._clearDragGhost();
         this.selectedSq = null;
+        this.promoModal.classList.add('hidden');
       }
       this.render();
     }
@@ -131,7 +159,9 @@
     }
 
     _onPointerDown(e) {
+      if (!e.isPrimary) return;
       if (!this.interactive || !this.promoModal.classList.contains('hidden')) return;
+      this._clearDragGhost();
       const sq = this._eventToSquare(e);
       if (!sq) return;
 
@@ -158,7 +188,7 @@
           ghost.className = 'drag-ghost';
           ghost.innerHTML = `<svg viewBox="0 0 45 45">${PIECE_SVGS[piece.color + piece.type]}</svg>`;
           document.body.appendChild(ghost);
-          this.dragging = { fromSq: sq, ghostEl: ghost };
+          this.dragging = { fromSq: sq, ghostEl: ghost, pointerId: e.pointerId };
           this._moveGhost(e);
         }
       } else {
@@ -178,15 +208,14 @@
     }
 
     _onPointerMove(e) {
-      if (!this.dragging) return;
+      if (!this.dragging || e.pointerId !== this.dragging.pointerId) return;
       this._moveGhost(e);
     }
 
     _onPointerUp(e) {
-      if (!this.dragging) return;
-      const { fromSq, ghostEl } = this.dragging;
-      ghostEl.remove();
-      this.dragging = null;
+      if (!this.dragging || e.pointerId !== this.dragging.pointerId) return;
+      const { fromSq } = this.dragging;
+      this._clearDragGhost();
 
       const dropSq = this._eventToSquare(e);
       if (dropSq && dropSq !== fromSq) {
@@ -196,6 +225,12 @@
           return;
         }
       }
+      this.render();
+    }
+
+    _onPointerCancel(e) {
+      if (!this.dragging || (e && e.pointerId !== undefined && e.pointerId !== this.dragging.pointerId)) return;
+      this._clearDragGhost();
       this.render();
     }
 

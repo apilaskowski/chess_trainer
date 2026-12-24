@@ -36,6 +36,9 @@
   let puzzlePhase = 'thinking'; // 'thinking' | 'refuted' | 'solved'
   let wrongAttempts = 0;
   let hintShown = false;
+  let solvedWithUci = null;
+  let wasRevealed = false;
+  let setupAnimPending = false;
   let gateTimerId = null;
   let animTimerId = null;
   let activePreviewUci = null;
@@ -145,6 +148,7 @@
     document.getElementById('stat-due-count').textContent = String(dueCount);
     document.getElementById('stat-mastered-count').textContent = `${masteredCount}/${all.length}`;
     document.getElementById('stat-streak-count').textContent = `${srsState.streak || 0} 🔥`;
+    renderFilterChips();
   }
 
   function renderFilterChips() {
@@ -169,15 +173,40 @@
     }
   }
 
-  function clearTimers() {
+  function clearGateTimer() {
     if (gateTimerId) {
       clearInterval(gateTimerId);
       gateTimerId = null;
     }
+  }
+
+  function clearAnimTimer() {
     if (animTimerId) {
       clearTimeout(animTimerId);
       animTimerId = null;
     }
+    setupAnimPending = false;
+  }
+
+  function clearTimers() {
+    clearGateTimer();
+    clearAnimTimer();
+  }
+
+  function snapBoardToPuzzleTarget(pz, interactiveFlag) {
+    clearAnimTimer();
+    const targetState = ChessRules.parseFen(pz.fen);
+    const checkSq = pz.in_check ? ChessRules.findKingSquare(targetState, pz.user_color[0]) : null;
+    const lastMv = pz.setup_move_uci ? [pz.setup_move_uci.slice(0, 2), pz.setup_move_uci.slice(2, 4)] : null;
+    board.setPosition({
+      state: targetState,
+      orientation: board.orientation || pz.user_color,
+      candidates: pz.candidates,
+      interactive: interactiveFlag,
+      lastMove: lastMv,
+      checkSq: checkSq,
+      arrows: [],
+    });
   }
 
   function loadCurrentPuzzle(withThinkGate) {
@@ -187,6 +216,8 @@
     puzzlePhase = 'thinking';
     wrongAttempts = 0;
     hintShown = false;
+    solvedWithUci = null;
+    wasRevealed = false;
     activePreviewUci = null;
 
     // Update top game metadata
@@ -219,6 +250,7 @@
     // Animate opponent's preceding move onto the board
     if (pz.fen_setup && pz.setup_move_uci && pz.fen_setup !== pz.fen) {
       const setupState = ChessRules.parseFen(pz.fen_setup);
+      setupAnimPending = true;
       board.setPosition({
         state: setupState,
         orientation: pz.user_color,
@@ -229,11 +261,13 @@
         arrows: [],
       });
       animTimerId = setTimeout(() => {
+        setupAnimPending = false;
+        animTimerId = null;
         board.setPosition({
           state: targetState,
           orientation: pz.user_color,
           candidates: pz.candidates,
-          interactive: !shouldGate,
+          interactive: puzzlePhase === 'thinking' && !gateTimerId,
           lastMove: lastMv,
           checkSq: checkSq,
           arrows: [],
@@ -419,7 +453,7 @@
     // If already solved, user is exploring "What-If" moves interactively!
     if (puzzlePhase === 'solved') {
       previewCandidateOnBoard(pz, uci);
-      renderSolvedCoachPanel(pz, pz.best_uci, false, uci);
+      renderSolvedCoachPanel(pz, solvedWithUci || pz.best_uci, wasRevealed, uci);
       return;
     }
 
@@ -430,6 +464,8 @@
       // Winning / Accepted Move!
       const cleanFirstTry = wrongAttempts === 0 && !hintShown;
       puzzlePhase = 'solved';
+      solvedWithUci = uci;
+      wasRevealed = false;
       activePreviewUci = uci;
       recordPuzzleOutcome(pz.id, cleanFirstTry, false);
 
@@ -484,6 +520,8 @@
     clearTimers();
     hideThinkGate();
     puzzlePhase = 'solved';
+    solvedWithUci = pz.best_uci;
+    wasRevealed = true;
     activePreviewUci = pz.best_uci;
     recordPuzzleOutcome(pz.id, false, true);
     previewCandidateOnBoard(pz, pz.best_uci);
@@ -575,10 +613,12 @@
     let previewDetailHtml = '';
     if (previewCand && previewUci !== pz.best_uci && previewUci !== pz.played_uci) {
       const pvLine = previewCand.pv && previewCand.pv.length ? ` (${escapeHtml(previewCand.pv.join(' '))})` : '';
+      const sideCls = previewCand.ok ? 'good-side' : 'bad-side';
+      const statusTag = previewCand.ok ? '✅ Also Playable' : '✗ Refuted';
       previewDetailHtml = `
-        <div class="compare-card bad-side">
+        <div class="compare-card ${sideCls}">
           <div class="compare-header">
-            <span>What-If: ${escapeHtml(previewCand.s)}</span>
+            <span>What-If: ${escapeHtml(previewCand.s)} (${statusTag})</span>
             <span>${previewCand.wp}% Win Prob</span>
           </div>
           <p class="compare-body">${escapeHtml(previewCand.why)}${pvLine}</p>
@@ -592,7 +632,7 @@
       <div class="feedback-box ${wasRevealed ? 'feedback-hint' : 'feedback-good'}">
         <div class="fb-title">
           <span>${bannerTitle}</span>
-          <span>${pz.solution.title || ''}</span>
+          <span>${escapeHtml(pz.solution.title || '')}</span>
         </div>
         ${altNote}
       </div>
@@ -818,10 +858,15 @@
       saveSettings();
       syncThinkGateButton();
       if (!userSettings.thinkGateOn && gateTimerId) {
-        clearTimers();
+        clearGateTimer();
         hideThinkGate();
+        const pz = filteredPuzzles[currentIndex];
         if (puzzlePhase === 'thinking') {
-          board.setInteractive(true);
+          if (setupAnimPending && pz) {
+            snapBoardToPuzzleTarget(pz, true);
+          } else {
+            board.setInteractive(true);
+          }
         }
       }
     });
@@ -861,7 +906,7 @@
     }
 
     try {
-      const resp = await fetch(`./data.json?t=${Date.now()}`);
+      const resp = await fetch('./data.json', { cache: 'no-cache' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       appData = await resp.json();
 

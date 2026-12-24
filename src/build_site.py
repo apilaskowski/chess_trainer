@@ -96,7 +96,8 @@ def main() -> None:
         key=lambda x: x.get("end_time", 0),
     )
 
-    pending = [g for g in target_pool if g["url"] not in analyzed_map][-args.max_new_games :]
+    all_pending = [g for g in target_pool if g["url"] not in analyzed_map]
+    pending = all_pending[-args.max_new_games :] if args.max_new_games > 0 else []
     sf_bin = find_stockfish_binary()
 
     if pending and sf_bin:

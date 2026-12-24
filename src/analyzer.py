@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import statistics
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -364,11 +364,28 @@ def enrich_puzzle_candidates(
     root_pv = [m.uci() for m in root_info.get("pv", [])[:5]]
     best_uci = root_pv[0] if root_pv else next(iter(board_before.legal_moves)).uci()
     best_move = chess.Move.from_uci(best_uci)
+    best_solution = explain_best_move(board_before, best_move, best_cp, best_mate, root_pv)
+    best_wp_rounded = round(best_wp, 1)
 
     candidates: dict[str, dict] = {}
     for mv in board_before.legal_moves:
         u = mv.uci()
         san = board_before.san(mv)
+        if u == best_uci:
+            candidates[u] = {
+                "s": san,
+                "ok": True,
+                "best": True,
+                "game": (u == played_uci),
+                "cp": best_cp,
+                "wp": best_wp_rounded,
+                "pv": best_solution["pv_san"],
+                "motif": best_solution["tag"],
+                "why": best_solution["text"],
+                "arr": best_solution["arrows"],
+            }
+            continue
+
         b_after = board_before.copy()
         b_after.push(mv)
 
@@ -393,15 +410,17 @@ def enrich_puzzle_candidates(
             opp_pv = [m.uci() for m in inf.get("pv", [])[:4]]
 
         wp_user = round(win_prob(cp_user), 1)
-        is_best = (u == best_uci)
-        is_accepted = is_best or ((best_wp - wp_user) <= ACCEPTED_MOVE_WP_TOLERANCE and wp_user >= 45.0)
+        is_accepted = (best_wp - wp_user) <= ACCEPTED_MOVE_WP_TOLERANCE and wp_user >= 45.0
 
         if is_accepted:
-            exp_good = explain_best_move(board_before, mv, cp_user, mate_user, [u] + opp_pv)
+            pre_move_mate = mate_user
+            if mate_user is not None and (mate_user > 0 or (mate_user == 0 and b_after.is_checkmate())):
+                pre_move_mate = mate_user + 1
+            exp_good = explain_best_move(board_before, mv, cp_user, pre_move_mate, [u] + opp_pv)
             candidates[u] = {
                 "s": san,
                 "ok": True,
-                "best": is_best,
+                "best": False,
                 "game": (u == played_uci),
                 "cp": cp_user,
                 "wp": wp_user,
@@ -436,12 +455,11 @@ def enrich_puzzle_candidates(
                 "arr": exp_bad["arrows"],
             }
 
-    best_solution = explain_best_move(board_before, best_move, best_cp, best_mate, root_pv)
     root_meta = {
         "best_uci": best_uci,
         "best_san": board_before.san(best_move),
         "best_cp": best_cp,
-        "best_wp": round(best_wp, 1),
+        "best_wp": best_wp_rounded,
     }
     return root_meta, best_solution, candidates
 
@@ -468,7 +486,6 @@ def extract_puzzles_from_game(
     u_info = w_info if is_white else b_info
     o_info = b_info if is_white else w_info
     user_color = chess.WHITE if is_white else chess.BLACK
-    sign = 1 if is_white else -1
 
     tc_str = g.get("time_control", "600")
     base_sec, inc_sec = parse_time_control(tc_str)

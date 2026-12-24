@@ -123,7 +123,7 @@ Every single leak above showed up in your Rapid games over the last 4 days — f
 
 ## 5. Re-Running Your Analytics Anytime
 
-Your full game history (`apilaskowski_all_games.pgn`) and Stockfish 19 analyzer are saved in `/app/workspace/chess_coach/`. After 20–30 new Rapid games, run `fetch_games.py` and `analyze_games.py` to measure:
+Your game sync, Stockfish puzzle generator, and rolling KPI engine live in `src/build_site.py` (automatically executed every 6 hours by `.github/workflows/sync-and-deploy.yml`). After 20–30 new Rapid games, run `python src/build_site.py` (or check the **Habits & Leaks** tab of the live web app) to track:
 - **Rapid median clock left in losses:** Target `< 180s` (currently `306s` recently!)
 - **Rapid moves played under 3 seconds:** Target `< 18%` (currently `34.4%`)
 - **Uncastled game rate:** Target `< 12%` (currently `31.8%`)
