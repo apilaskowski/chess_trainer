@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>My Blunder Dojo — Personal Chess Trainer</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css?v=1">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="app-container">
+
+    <!-- Top Header -->
+    <header class="header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">♞</div>
+        <div>
+          <h1 class="brand-title">My Blunder Dojo</h1>
+          <p class="brand-subtitle" id="sync-subtitle">Loading Chess.com archive...</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <nav class="tab-switcher" role="tablist" aria-label="Main views">
+          <button type="button" class="tab-btn active" data-tab="dojo" role="tab" aria-selected="true">Dojo</button>
+          <button type="button" class="tab-btn" data-tab="kpis" role="tab" aria-selected="false">Habits &amp; Leaks</button>
+        </nav>
+      </div>
+    </header>
+
+    <!-- VIEW 1: INTERACTIVE BLUNDER DOJO -->
+    <main id="view-dojo" class="view-section">
+
+      <!-- Mastery & Think-Gate Guardrail Bar -->
+      <section class="card toolbar-card" aria-label="Dojo progress and Think Gate controls">
+        <div class="mastery-stats">
+          <div class="stat-pill stat-due">
+            <span class="stat-label">Due</span>
+            <strong id="stat-due-count">0</strong>
+          </div>
+          <div class="stat-pill stat-mastered">
+            <span class="stat-label">Mastered</span>
+            <strong id="stat-mastered-count">0</strong>
+          </div>
+          <div class="stat-pill stat-streak">
+            <span class="stat-label">Streak</span>
+            <strong id="stat-streak-count">0</strong>
+          </div>
+        </div>
+
+        <button type="button" id="think-gate-toggle" class="gate-toggle-btn active" aria-pressed="true" title="Locks moves for 5 seconds so you scan Checks, Captures &amp; Threats before moving">
+          <span class="gate-dot"></span>
+          <span id="think-gate-label">5s Think Gate: ON</span>
+        </button>
+      </section>
+
+      <!-- Smart Filter Chips -->
+      <section class="filter-bar" id="filter-bar" aria-label="Filter puzzles by weakness">
+        <!-- Populated dynamically in app.js -->
+      </section>
+
+      <!-- Main 2-Column Dojo Stage -->
+      <div class="dojo-grid">
+
+        <!-- Left Column: Interactive Chessboard -->
+        <section class="card board-card">
+          <div class="game-meta-top">
+            <div class="meta-badges">
+              <span class="mode-badge" id="pz-mode-badge">RAPID</span>
+              <span class="opening-badge" id="pz-opening">Opening</span>
+            </div>
+            <span class="clock-badge" id="pz-clock-context">Clock</span>
+          </div>
+
+          <div class="game-meta-sub">
+            <span id="pz-turn-label">Move 1 • White to move</span>
+            <span id="pz-opponent-date" class="text-muted">vs. Opponent</span>
+          </div>
+
+          <div id="board-stage" class="board-stage">
+            <!-- SVG Chessboard mounted here by board.js -->
+          </div>
+
+          <div class="board-nav-bar">
+            <div class="nav-group">
+              <button type="button" id="btn-prev-puzzle" class="icon-btn" title="Previous puzzle">◀ Prev</button>
+              <span id="pz-counter" class="pz-counter">1 / 1</span>
+              <button type="button" id="btn-next-puzzle-sm" class="icon-btn" title="Next puzzle">Next ▶</button>
+            </div>
+            <div class="nav-group">
+              <button type="button" id="btn-flip-board" class="icon-btn" title="Flip board orientation">🔄 Flip</button>
+              <a id="pz-game-link" href="#" target="_blank" rel="noopener noreferrer" class="icon-btn link-btn" title="Open full game on Chess.com">↗ Game</a>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right Column: Socratic Coach & Explanation Panel -->
+        <section class="card coach-card">
+
+          <!-- 5-Second Think Gate Banner -->
+          <div id="think-gate-banner" class="think-gate-banner hidden">
+            <div class="gate-banner-top">
+              <span class="gate-title">⏱️ Pause &amp; Scan Before Moving</span>
+              <strong id="gate-countdown">5.0s</strong>
+            </div>
+            <div class="gate-progress-track">
+              <div id="gate-progress-fill" class="gate-progress-fill"></div>
+            </div>
+            <ul class="scan-checklist">
+              <li id="scan-item-1">1. What threat or undefended piece did their move create?</li>
+              <li>2. Check all <strong>Captures</strong> &amp; <strong>Checks</strong> first.</li>
+              <li>3. Is your destination square &amp; back rank safe?</li>
+            </ul>
+          </div>
+
+          <!-- Dynamic Coaching State Container -->
+          <div id="coach-body" class="coach-body">
+            <!-- Populated dynamically in app.js -->
+          </div>
+
+        </section>
+      </div>
+    </main>
+
+    <!-- VIEW 2: ROLLING HABITS & OPENING LEAKS -->
+    <main id="view-kpis" class="view-section hidden">
+
+      <!-- Ratings Summary Strip -->
+      <section class="card ratings-strip-card">
+        <div class="section-header-row">
+          <div>
+            <h2 class="section-title">Live Ratings &amp; Mode Split</h2>
+            <p class="section-subtitle">Historical performance across time controls</p>
+          </div>
+          <a id="profile-link" href="https://www.chess.com/member/apilaskowski" target="_blank" rel="noopener noreferrer" class="badge-sync">Chess.com Profile ↗</a>
+        </div>
+        <div id="ratings-grid" class="ratings-grid"></div>
+      </section>
+
+      <!-- Rolling 4 Habit KPIs -->
+      <section class="kpis-section">
+        <div class="section-header-row">
+          <div>
+            <h2 class="section-title">4 High-Impact Habit Trackers</h2>
+            <p class="section-subtitle">Rolling recent window vs. your all-time baseline &amp; target</p>
+          </div>
+        </div>
+        <div id="habits-grid" class="habits-grid"></div>
+      </section>
+
+      <!-- White vs Black & 5+0 vs 3+2 Comparison -->
+      <section class="card split-card">
+        <h2 class="section-title">Color &amp; Time-Control Diagnostics</h2>
+        <div id="diagnostics-grid" class="diagnostics-grid"></div>
+      </section>
+
+      <!-- Opening Repertoire Tables -->
+      <div class="openings-two-col">
+        <section class="card">
+          <h3 class="section-title">White Openings (Rapid + Blitz)</h3>
+          <p class="section-subtitle">Strong 1. d4 core — watch Englund &amp; French traps</p>
+          <div id="openings-white-list" class="opening-list"></div>
+        </section>
+
+        <section class="card">
+          <h3 class="section-title">Black Openings (Rapid + Blitz)</h3>
+          <p class="section-subtitle">Prefer QGD (2...e6) over QGA (2...dxc4) &amp; castle early</p>
+          <div id="openings-black-list" class="opening-list"></div>
+        </section>
+      </div>
+
+      <!-- Local Progress Management -->
+      <section class="card footer-card">
+        <div>
+          <h4 class="footer-title">Local Spaced-Repetition Memory</h4>
+          <p class="section-subtitle">Puzzle mastery and review intervals are stored privately in your browser.</p>
+        </div>
+        <button type="button" id="btn-reset-progress" class="btn-secondary btn-danger-outline">Reset Progress</button>
+      </section>
+    </main>
+
+  </div>
+
+  <script src="chess_rules.js?v=1"></script>
+  <script src="board.js?v=1"></script>
+  <script src="app.js?v=1"></script>
+</body>
+</html>
