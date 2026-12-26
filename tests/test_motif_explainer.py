@@ -155,6 +155,75 @@ class TestMotifExplainer(unittest.TestCase):
         self.assertIn("Nf3+", bad["why"])
         self.assertTrue(any(a[2] == "amber" for a in bad["arrows"]))
 
+    def test_pinned_defender_on_other_square_and_stage1_threat_hint_no_leak(self) -> None:
+        # 1) Pinned e6 pawn cannot recapture on f5 because Re1 pins e6 to Ke8
+        board_pin_def = chess.Board("r2qk2r/ppp3pp/4p3/5n2/8/3P4/PPP2PPP/R3R1K1 b kq - 0 12")
+        best_mv = chess.Move.from_uci("e8f7")
+        bad_mv = chess.Move.from_uci("a7a6")
+        bad = explain_bad_candidate(
+            board_before=board_pin_def,
+            candidate_move=bad_mv,
+            best_move=best_mv,
+            cp_before=-20,
+            cp_after=-450,
+            mate_before=None,
+            mate_after=None,
+            opp_pv_uci=["e1e6", "f7e6"],  # Or bishop capture on f5 when bishop present
+        )
+        self.assertNotIn("2-step tactic starting with Rxe6", bad["why"])
+
+        board_bxf5 = chess.Board("r2qk2r/ppp3pp/4p3/5n2/8/2PB4/PP3PPP/R1B1R1K1 b kq - 0 12")
+        bad2 = explain_bad_candidate(
+            board_before=board_bxf5,
+            candidate_move=chess.Move.from_uci("a7a6"),
+            best_move=chess.Move.from_uci("e8g8"),
+            cp_before=-10,
+            cp_after=-420,
+            mate_before=None,
+            mate_after=None,
+            opp_pv_uci=["d3f5", "d8f6"],
+        )
+        self.assertEqual(bad2["motif"], "pinned_defender_tactic")
+        self.assertIn("PINNED to your King", bad2["why"])
+
+        # 2) Stage-1 hint when threatened piece must move must NOT leak piece or origin square
+        board_threat = chess.Board("6k1/R7/8/8/8/8/r7/6K1 w - - 0 1")
+        good = explain_best_move(
+            board_before=board_threat,
+            best_move=chess.Move.from_uci("a7a5"),
+            cp_before=0,
+            mate_before=None,
+            best_pv_uci=["a7a5", "a2b2"],
+            opp_threat={
+                "kind": "capture",
+                "san": "Rxa7",
+                "from_sq": "a2",
+                "to_sq": "a7",
+                "target_sq": chess.A7,
+                "target_sq_name": "a7",
+                "piece_name": "Rook",
+            },
+        )
+        self.assertNotIn("a7", good["hints"][0].lower())
+        self.assertNotIn("rook", good["hints"][0].lower())
+
+    def test_doubled_slider_pin_picks_nearest_attacker(self) -> None:
+        # Black Qg6 pinned to Kg8 by White Rg3 (backed by Rg1) after White plays a2a3
+        b_prev = chess.Board("6k1/8/6q1/8/8/6R1/P7/6R1 w - - 0 1")
+        mv = chess.Move.from_uci("a2a3")
+        b_curr = b_prev.copy()
+        b_curr.push(mv)
+        from src.motif_explainer import _detect_pin_against
+
+        b_unpinned = chess.Board("6k1/8/6q1/6P1/8/6R1/8/6R1 w - - 0 1")
+        mv_open = chess.Move.from_uci("g5f6")  # pretend capture opened g-file
+        b_unpinned_prev = chess.Board("6k1/8/5pq1/6P1/8/6R1/8/6R1 w - - 0 1")
+        b_opened = b_unpinned_prev.copy()
+        b_opened.push(mv_open)
+        hit = _detect_pin_against(b_unpinned_prev, b_opened, mv_open, chess.BLACK)
+        self.assertIsNotNone(hit)
+        self.assertEqual(chess.square_name(hit["pinner_sq"]), "g3")
+
 
 if __name__ == "__main__":
     unittest.main()

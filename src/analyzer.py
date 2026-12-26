@@ -410,7 +410,6 @@ def enrich_puzzle_candidates(
                 "cp": best_cp,
                 "wp": best_wp_rounded,
                 "pv": best_solution["pv_san"],
-                "pvu": best_solution["pv_uci"],
                 "steps": best_solution["steps"],
                 "motif": best_solution["tag"],
                 "why": best_solution["text"],
@@ -457,7 +456,6 @@ def enrich_puzzle_candidates(
                 "cp": cp_user,
                 "wp": wp_user,
                 "pv": exp_good["pv_san"],
-                "pvu": exp_good["pv_uci"],
                 "steps": exp_good["steps"],
                 "motif": exp_good["tag"],
                 "why": exp_good["text"],
@@ -484,7 +482,6 @@ def enrich_puzzle_candidates(
                 "ru": exp_bad["refutation_uci"],
                 "rs": exp_bad["refutation_san"],
                 "pv": exp_bad["pv_san"],
-                "pvu": exp_bad["pv_uci"],
                 "steps": exp_bad["steps"],
                 "motif": exp_bad["motif"],
                 "why": exp_bad["why"],
@@ -498,6 +495,58 @@ def enrich_puzzle_candidates(
         "best_wp": best_wp_rounded,
     }
     return root_meta, best_solution, candidates
+
+
+def compute_puzzle_tags(
+    time_class: str,
+    is_fast: bool,
+    missed_gift: bool,
+    in_check: bool,
+    motif: str,
+    uncastled_late: bool,
+    fullmove: int,
+    solution_tag: str,
+    opening_fam: str,
+) -> list[str]:
+    """Derive weakness filter tags consistently for new and re-enriched puzzles."""
+    tags = [time_class]
+    if is_fast:
+        tags.append("fast_reflex")
+    if missed_gift:
+        tags.append("missed_gift")
+    if (
+        in_check
+        or "mate" in motif
+        or motif in {"king_safety_collapse", "allowed_perpetual_check"}
+        or uncastled_late
+        or solution_tag in {"castle_safety", "parry_mate_threat"}
+    ):
+        tags.append("king_danger")
+    if motif in {
+        "moved_onto_attacked_square",
+        "losing_trade",
+        "pinned_defender_tactic",
+        "abandoned_defense",
+        "outnumbered_defender",
+        "left_piece_hanging",
+        "missed_free_capture",
+        "allowed_fork",
+        "allowed_pin",
+        "allowed_skewer",
+        "multi_move_tactic",
+    }:
+        tags.append("tactics_hangs")
+    if fullmove <= 12 or opening_fam in {
+        "Queens Gambit Accepted",
+        "Scotch Game",
+        "Englund Gambit",
+        "Bishops Opening",
+        "Giuoco Piano",
+        "Italian Game",
+        "Ponziani Opening",
+    }:
+        tags.append("opening_leak")
+    return tags
 
 
 def extract_puzzles_from_game(
@@ -659,43 +708,17 @@ def extract_puzzles_from_game(
         phase = "opening" if fm <= 10 else ("middlegame" if fm <= 25 else "endgame")
         motif = played_cand["motif"]
 
-        tags = [t_class]
-        if is_fast:
-            tags.append("fast_reflex")
-        if missed_gift:
-            tags.append("missed_gift")
-        if (
-            pl["in_check"]
-            or "mate" in motif
-            or motif in {"king_safety_collapse", "allowed_perpetual_check"}
-            or (pl["uncastled"] and fm >= 11)
-            or solution["tag"] in {"castle_safety", "parry_mate_threat"}
-        ):
-            tags.append("king_danger")
-        if motif in {
-            "moved_onto_attacked_square",
-            "losing_trade",
-            "pinned_defender_tactic",
-            "abandoned_defense",
-            "outnumbered_defender",
-            "left_piece_hanging",
-            "missed_free_capture",
-            "allowed_fork",
-            "allowed_pin",
-            "allowed_skewer",
-            "multi_move_tactic",
-        }:
-            tags.append("tactics_hangs")
-        if fm <= 12 or opening_fam in {
-            "Queens Gambit Accepted",
-            "Scotch Game",
-            "Englund Gambit",
-            "Bishops Opening",
-            "Giuoco Piano",
-            "Italian Game",
-            "Ponziani Opening",
-        }:
-            tags.append("opening_leak")
+        tags = compute_puzzle_tags(
+            time_class=t_class,
+            is_fast=is_fast,
+            missed_gift=missed_gift,
+            in_check=pl["in_check"],
+            motif=motif,
+            uncastled_late=(pl["uncastled"] and fm >= 11),
+            fullmove=fm,
+            solution_tag=solution["tag"],
+            opening_fam=opening_fam,
+        )
 
         color_str = "white" if is_white else "black"
         setup_san = None

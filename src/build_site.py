@@ -21,6 +21,7 @@ import chess.engine
 
 from src.analyzer import (
     compute_coaching_kpis,
+    compute_puzzle_tags,
     enrich_puzzle_candidates,
     extract_puzzles_from_game,
     rank_and_select_puzzles,
@@ -28,6 +29,7 @@ from src.analyzer import (
 from src.chesscom_client import sync_chesscom_data
 from src.config import (
     ANALYZED_CACHE_PATH,
+    BLUNDER_WP_DROP_MIN,
     CHESSCOM_USERNAME,
     LOCAL_TIMEZONE,
     MAX_NEW_GAMES_PER_RUN,
@@ -87,14 +89,28 @@ def re_enrich_cached_puzzle(pz: dict, eng: chess.engine.SimpleEngine) -> dict | 
     played_cand = candidates.get(pz["played_uci"])
     if not played_cand or played_cand["ok"]:
         return None
+    actual_drop = round(root_meta["best_wp"] - played_cand["wp"], 1)
+    if actual_drop < BLUNDER_WP_DROP_MIN - 4.0:
+        return None
     pz["best_uci"] = root_meta["best_uci"]
     pz["best_san"] = root_meta["best_san"]
     pz["wp_before"] = root_meta["best_wp"]
     pz["wp_played"] = played_cand["wp"]
-    pz["wp_drop"] = round(root_meta["best_wp"] - played_cand["wp"], 1)
+    pz["wp_drop"] = actual_drop
     pz["motif"] = played_cand["motif"]
     pz["solution"] = solution
     pz["candidates"] = candidates
+    pz["tags"] = compute_puzzle_tags(
+        time_class=pz.get("time_class", "rapid"),
+        is_fast=bool(pz.get("fast_blunder")),
+        missed_gift=bool(pz.get("missed_opp_blunder")),
+        in_check=bool(pz.get("in_check")),
+        motif=played_cand["motif"],
+        uncastled_late=bool(pz.get("uncastled")),
+        fullmove=int(pz.get("fullmove", 15)),
+        solution_tag=solution["tag"],
+        opening_fam=pz.get("opening", ""),
+    )
     return pz
 
 
@@ -161,8 +177,8 @@ def main() -> None:
         finally:
             eng.quit()
         save_analyzed_cache(analyzed_map)
-    elif pending and not sf_bin:
-        print("Warning: Stockfish binary not found; using cached puzzles only.", flush=True)
+    elif (pending or (needs_re_enrich and analyzed_map)) and not sf_bin:
+        print("Warning: Stockfish binary not found; using existing cached puzzles without schema upgrade.", flush=True)
 
     all_cached_puzzles = [pz for pzs in analyzed_map.values() for pz in pzs]
     published_puzzles = rank_and_select_puzzles(all_cached_puzzles, limit=MAX_PUZZLES_PUBLISHED)

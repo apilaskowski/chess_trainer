@@ -163,13 +163,22 @@ def _detect_pin_against(
             continue
         if not board_curr.is_pinned(victim_color, sq):
             continue
-        pin_mask = board_curr.pin(victim_color, sq)
+        # Step outward from pinned piece away from King to find the nearest pinning slider
+        kf, kr = chess.square_file(king_sq), chess.square_rank(king_sq)
+        sf, sr = chess.square_file(sq), chess.square_rank(sq)
+        df = 1 if sf > kf else (-1 if sf < kf else 0)
+        dr = 1 if sr > kr else (-1 if sr < kr else 0)
         pinner_sq = None
-        for r_sq in chess.SquareSet(pin_mask):
+        cf, cr = sf + df, sr + dr
+        while 0 <= cf <= 7 and 0 <= cr <= 7:
+            r_sq = chess.square(cf, cr)
             rp = board_curr.piece_at(r_sq)
-            if rp and rp.color == attacker_color:
-                pinner_sq = r_sq
+            if rp:
+                if rp.color == attacker_color:
+                    pinner_sq = r_sq
                 break
+            cf += df
+            cr += dr
         if pinner_sq is None:
             continue
         was_already_same_pin = (
@@ -386,9 +395,10 @@ def build_animated_steps(
             promo_n = PIECE_NAMES.get(mv.promotion, "Queen")
             caption = f"{actor} {'promote' if mover_is_user else 'promotes'} the pawn on {to_s} to a {promo_n}!"
         elif pin_hit:
+            pinner_s = sq_name(pin_hit["pinner_sq"])
             p_sq_s = sq_name(pin_hit["pinned_sq"])
             k_sq_s = sq_name(pin_hit["king_sq"])
-            step_arrows.append([to_s, p_sq_s, "red" if not mover_is_user else "green"])
+            step_arrows.append([pinner_s, p_sq_s, "red" if not mover_is_user else "green"])
             step_arrows.append([p_sq_s, k_sq_s, "amber"])
             caption = (
                 f"{actor} {'play' if mover_is_user else 'plays'} {san}, pinning {possessive} "
@@ -474,8 +484,8 @@ def _build_two_stage_hints(
         )
     elif opp_threat and opp_threat["kind"] == "capture":
         h1 = (
-            f"Threat check: count attackers vs. defenders on your {opp_threat['piece_name']} on "
-            f"{opp_threat['target_sq_name']} — your opponent is threatening to win it!"
+            "Threat check: scan your pieces and count attackers vs. defenders — one of your pieces "
+            "is under direct threat on your opponent's next move!"
         )
     elif opp_threat and opp_threat["kind"] in ("fork", "pin", "check_attack"):
         h1 = (
@@ -513,7 +523,7 @@ def _build_two_stage_hints(
         "save_threatened_piece": "rescues or adds a defender to your threatened piece",
         "evade_tactical_trap": "steps out of your opponent's fork/check threat",
         "attack_with_tempo": "attacks an active enemy piece with tempo",
-        "forcing_check_initiative": "gives a check from a safe, unguarded square",
+        "forcing_check_initiative": "gives an active forcing check to seize the initiative",
         "push_passed_pawn": "advances to cramp your opponent or push toward promotion",
         "connect_rooks": "develops off the back rank so your Rooks connect and protect each other",
         "win_material_in_pv": "creates an unstoppable material-winning threat",
@@ -603,9 +613,24 @@ def explain_best_move(
             text = f"{best_san} trades your {moved_name} for a more valuable {cap_name} on {to_s}."
         else:
             tag = "tactical_capture"
-            title = "Clean Capture Keeping King & Pieces Safe"
+            title = "Clean Capture"
             extra_why = ""
-            if moved_piece and moved_piece.piece_type != chess.PAWN:
+            king_sq_before = board_before.king(user_color)
+            has_risky_king_pawn_recapture = (
+                moved_piece is not None
+                and moved_piece.piece_type != chess.PAWN
+                and king_sq_before is not None
+                and any(
+                    alt_m != best_move
+                    and alt_m.to_square == best_move.to_square
+                    and (alt_p := board_before.piece_at(alt_m.from_square)) is not None
+                    and alt_p.piece_type == chess.PAWN
+                    and abs(chess.square_file(alt_m.from_square) - chess.square_file(king_sq_before)) <= 1
+                    for alt_m in board_before.legal_moves
+                )
+            )
+            if has_risky_king_pawn_recapture:
+                title = "Clean Capture Keeping King Shelter Intact"
                 extra_why = " without opening dangerous pawn files in front of your King"
             text = (
                 f"{best_san} removes the enemy {cap_name} on {to_s}{extra_why}, maintaining a clean advantage."
@@ -623,9 +648,13 @@ def explain_best_move(
 
     # 6. Creates a Pin or Skewer
     elif (pin_hit := _detect_pin_against(board_before, b_after, best_move, opp_color)) is not None:
+        pinner_s = sq_name(pin_hit["pinner_sq"])
         p_sq_s = sq_name(pin_hit["pinned_sq"])
         k_sq_s = sq_name(pin_hit["king_sq"])
-        arrows.append([to_s, p_sq_s, "blue"])
+        if pinner_s != to_s:
+            arrows.append([pinner_s, p_sq_s, "blue"])
+        else:
+            arrows.append([to_s, p_sq_s, "blue"])
         arrows.append([p_sq_s, k_sq_s, "amber"])
         tag = "create_pin_or_skewer"
         title = f"Pin {pin_hit['pinned_name']} to Enemy King"
@@ -711,11 +740,18 @@ def explain_best_move(
     # 12. Delivers a Safe Forcing Check
     elif b_after.is_check():
         tag = "forcing_check_initiative"
-        title = "Safe Check Keeping Initiative"
-        text = (
-            f"{best_san} checks the enemy King from {to_s} — an unguarded square — keeping forcing pressure "
-            f"without exposing your {moved_name} to capture."
-        )
+        if not b_after.is_attacked_by(opp_color, best_move.to_square):
+            title = "Safe Check Keeping Initiative"
+            text = (
+                f"{best_san} checks the enemy King from {to_s} — an unguarded square — keeping forcing pressure "
+                f"without exposing your {moved_name} to capture."
+            )
+        else:
+            title = "Forcing Check Seizing Initiative"
+            text = (
+                f"{best_san} delivers a forcing check from {to_s}, seizing the initiative and disrupting "
+                f"your opponent's coordination."
+            )
 
     # 13. Attacks a Higher-Value or Undefended Enemy Piece With Tempo
     else:
@@ -935,7 +971,7 @@ def explain_bad_candidate(
                 f"{ref_san} you come out down material ({net_mat_delta} pts).",
             )
 
-    # 4. Opponent Immediately Captures ANOTHER Piece (Hanging / Abandoned / Outnumbered Defender!)
+    # 4. Opponent Immediately Captures ANOTHER Piece (Hanging / Pinned Defender / Abandoned / Outnumbered!)
     if opp_reply and b_after.is_capture(opp_reply) and opp_reply.to_square != candidate_move.to_square:
         lost_sq = opp_reply.to_square
         lost_p = b_after.piece_at(lost_sq)
@@ -943,25 +979,41 @@ def explain_bad_candidate(
         lost_val = PIECE_VALUES.get(lost_p.piece_type, 1) if lost_p else 1
         att_val = PIECE_VALUES.get(att_p.piece_type, 1) if att_p else 1
         n_opp_att = len(b_after.attackers(opp_color, lost_sq))
-        n_usr_def = len(b_after.attackers(user_color, lost_sq))
+        raw_defs = list(b_after.attackers(user_color, lost_sq))
+        pinned_defs = [
+            sq for sq in raw_defs
+            if b_after.is_pinned(user_color, sq) and lost_sq not in chess.SquareSet(b_after.pin(user_color, sq))
+        ]
+        n_eff_def = len(raw_defs) - len(pinned_defs)
         n_usr_def_before = len(board_before.attackers(user_color, lost_sq))
 
-        if lost_val >= 3 and (n_usr_def == 0 or lost_val > att_val or (n_opp_att > n_usr_def and net_mat_delta <= -2)):
+        if lost_val >= 3 and pinned_defs and (n_eff_def == 0 or (n_opp_att > n_eff_def and net_mat_delta <= -2)):
+            lost_name = piece_label(lost_p)
+            lost_s = sq_name(lost_sq)
+            pdef_sq = pinned_defs[0]
+            pdef_name = piece_label(b_after.piece_at(pdef_sq))
+            return _pack(
+                "pinned_defender_tactic",
+                f"{cand_san} leaves your {lost_name} on {lost_s} relying on your {pdef_name} on {sq_name(pdef_sq)}, "
+                f"which is PINNED to your King! {ref_san} wins the {lost_name} because recapturing is illegal.",
+            )
+
+        if lost_val >= 3 and (n_eff_def == 0 or lost_val > att_val or (n_opp_att > n_eff_def and net_mat_delta <= -2)):
             lost_name = piece_label(lost_p)
             lost_s = sq_name(lost_sq)
             att_s = sq_name(opp_reply.from_square)
-            if n_usr_def_before > n_usr_def:
+            if n_usr_def_before > n_eff_def and len(raw_defs) < n_usr_def_before:
                 return _pack(
                     "abandoned_defense",
                     f"{cand_san} pulls a needed defender away from your {lost_name} on {lost_s} "
-                    f"({n_opp_att} attacker{'s' if n_opp_att != 1 else ''} vs. {n_usr_def} defender{'s' if n_usr_def != 1 else ''}), "
+                    f"({n_opp_att} attacker{'s' if n_opp_att != 1 else ''} vs. {n_eff_def} defender{'s' if n_eff_def != 1 else ''}), "
                     f"allowing {ref_san} from {att_s} to win material!",
                 )
-            if n_usr_def > 0 and n_opp_att > n_usr_def:
+            if n_eff_def > 0 and n_opp_att > n_eff_def:
                 return _pack(
                     "outnumbered_defender",
                     f"{cand_san} leaves your {lost_name} on {lost_s} outnumbered ({n_opp_att} enemy attackers vs. "
-                    f"only {n_usr_def} defender) — {ref_san} wins the {lost_name}!",
+                    f"only {n_eff_def} defender) — {ref_san} wins the {lost_name}!",
                 )
             return _pack(
                 "left_piece_hanging",
@@ -1023,9 +1075,9 @@ def explain_bad_candidate(
             f"{cand_san} misses a forcing checkmate sequence and gives your opponent breathing room with {ref_san or 'defense'}.",
         )
 
-    # 7. Multi-Move Tactical Material Loss on Ply 3–4 (Check-then-Capture, Deflection, Trapped Piece)
-    if net_mat_delta <= -2 and len(sim_moves) >= 3:
-        for ply_i in range(1, len(sim_moves)):
+    # 7. Multi-Move Tactical Material Loss on Ply 4+ (Opponent's 2nd move: Check-then-Capture, Deflection, Trapped Piece)
+    if net_mat_delta <= -2 and len(sim_moves) >= 4:
+        for ply_i in range(3, len(sim_moves)):
             b_pre_ply = sim_boards[ply_i]
             mv_ply = sim_moves[ply_i]
             if b_pre_ply.turn == opp_color and b_pre_ply.is_capture(mv_ply):

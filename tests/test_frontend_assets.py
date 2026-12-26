@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from pathlib import Path
 
 import chess
+
+from src.analyzer import compute_puzzle_tags
+from src.config import BLUNDER_WP_DROP_MIN
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 PUBLIC_DIR = ROOT_DIR / "public"
@@ -91,13 +95,37 @@ class TestFrontendAssets(unittest.TestCase):
             self.assertEqual(pz["solution"]["text"], best_cand["why"])
             self.assertEqual(pz["solution"]["pv_san"], best_cand["pv"])
 
-            # Verify 2-stage hints & Stage-1 zero-spoiler invariant
+            # Verify 2-stage hints & Stage-1 strict zero-spoiler invariant (no origin/dest square or move leak)
             hints = pz["solution"].get("hints", [])
             self.assertEqual(len(hints), 2, f"Puzzle {pz['id']} missing 2-stage hints")
             from_sq = pz["best_uci"][:2]
-            self.assertNotIn(f"from {from_sq}", hints[0], f"Stage-1 hint spoiled origin square on {pz['id']}")
+            to_sq = pz["best_uci"][2:4]
+            self.assertIsNone(
+                re.search(rf"\b{from_sq}\b", hints[0], re.IGNORECASE),
+                f"Stage-1 hint leaked origin square {from_sq} on {pz['id']}: {hints[0]}",
+            )
+            self.assertIsNone(
+                re.search(rf"\b{to_sq}\b", hints[0], re.IGNORECASE),
+                f"Stage-1 hint leaked destination square {to_sq} on {pz['id']}: {hints[0]}",
+            )
             self.assertNotIn(pz["best_san"], hints[0], f"Stage-1 hint spoiled best_san on {pz['id']}")
             self.assertNotIn(pz["best_san"], hints[1], f"Stage-2 hint spoiled destination move on {pz['id']}")
+
+            # Verify tags are freshly derived from v2 motif/solution_tag & wp_drop meets minimum
+            expected_tags = compute_puzzle_tags(
+                time_class=pz["time_class"],
+                is_fast=bool(pz["fast_blunder"]),
+                missed_gift=bool(pz["missed_opp_blunder"]),
+                in_check=bool(pz["in_check"]),
+                motif=pz["motif"],
+                uncastled_late=bool(pz["uncastled"]),
+                fullmove=int(pz["fullmove"]),
+                solution_tag=pz["solution"]["tag"],
+                opening_fam=pz["opening"],
+            )
+            self.assertEqual(pz["tags"], expected_tags, f"Stale filter tags on {pz['id']}")
+            self.assertGreaterEqual(pz["wp_drop"], BLUNDER_WP_DROP_MIN - 4.0, f"Low wp_drop on {pz['id']}")
+            self.assertNotIn("pvu", best_cand, f"Unused pvu key present on {pz['id']}")
 
             # Verify legal step-by-step animation timeline on best move and played game blunder
             for u_check in (pz["best_uci"], pz["played_uci"]):

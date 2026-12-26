@@ -214,6 +214,7 @@
   function snapBoardToPuzzleTarget(pz, interactiveFlag) {
     clearAnimTimer();
     stopLinePlayer();
+    linePlayer.stepIdx = -1;
     const targetState = ChessRules.parseFen(pz.fen);
     const checkSq = pz.in_check ? ChessRules.findKingSquare(targetState, pz.user_color[0]) : null;
     const lastMv = pz.setup_move_uci ? [pz.setup_move_uci.slice(0, 2), pz.setup_move_uci.slice(2, 4)] : null;
@@ -226,6 +227,7 @@
       checkSq: checkSq,
       arrows: [],
     });
+    syncLineAnimatorDom();
   }
 
   // --- Multi-Move Animated Line Player ---
@@ -274,6 +276,8 @@
     const mvUci = curStep.u;
     const fromTo = [mvUci.slice(0, 2), mvUci.slice(2, 4)];
     const shouldGlide = animateSlide && targetIdx === prevIdx + 1;
+    const givesCheck = Boolean(curStep.s && (curStep.s.endsWith('+') || curStep.s.endsWith('#')));
+    const stepCheckSq = givesCheck ? ChessRules.findKingSquare(st, st.turn) : null;
 
     board.setPosition({
       state: st,
@@ -281,7 +285,7 @@
       candidates: pz.candidates,
       interactive: false,
       lastMove: fromTo,
-      checkSq: null,
+      checkSq: stepCheckSq,
       arrows: curStep.a || [],
       animateFromTo: shouldGlide ? fromTo : null,
     });
@@ -449,6 +453,8 @@
         }
       });
     }
+
+    syncLineAnimatorDom();
   }
 
   // --- Puzzle Lifecycle ---
