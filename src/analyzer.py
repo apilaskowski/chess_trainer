@@ -24,7 +24,12 @@ from src.config import (
     STOCKFISH_CANDIDATE_NODES,
     STOCKFISH_SCAN_NODES,
 )
-from src.motif_explainer import explain_bad_candidate, explain_best_move, win_prob
+from src.motif_explainer import (
+    analyze_opponent_null_threat,
+    explain_bad_candidate,
+    explain_best_move,
+    win_prob,
+)
 
 OPENING_FAMILIES = [
     "Italian Game",
@@ -364,7 +369,32 @@ def enrich_puzzle_candidates(
     root_pv = [m.uci() for m in root_info.get("pv", [])[:5]]
     best_uci = root_pv[0] if root_pv else next(iter(board_before.legal_moves)).uci()
     best_move = chess.Move.from_uci(best_uci)
-    best_solution = explain_best_move(board_before, best_move, best_cp, best_mate, root_pv)
+
+    # Null-move probe: discover what opponent threatens if the user passes their turn
+    opp_threat = None
+    if not board_before.is_check():
+        b_null = board_before.copy()
+        b_null.push(chess.Move.null())
+        b_null.clear_stack()
+        if not b_null.is_game_over():
+            null_inf = eng.analyse(b_null, chess.engine.Limit(nodes=candidate_nodes))
+            n_sc = null_inf["score"].white()
+            n_cp_user = n_sc.score(mate_score=10000) * sign
+            n_mw = n_sc.mate()
+            n_mate_user = (n_mw * sign) if n_mw is not None else None
+            n_pv = [m.uci() for m in null_inf.get("pv", [])[:4]]
+            opp_threat = analyze_opponent_null_threat(
+                board_before=board_before,
+                best_wp=best_wp,
+                null_info={
+                    "cp_user": n_cp_user,
+                    "wp_user": win_prob(n_cp_user),
+                    "mate_user": n_mate_user,
+                    "pv_uci": n_pv,
+                },
+            )
+
+    best_solution = explain_best_move(board_before, best_move, best_cp, best_mate, root_pv, opp_threat=opp_threat)
     best_wp_rounded = round(best_wp, 1)
 
     candidates: dict[str, dict] = {}
@@ -380,6 +410,7 @@ def enrich_puzzle_candidates(
                 "cp": best_cp,
                 "wp": best_wp_rounded,
                 "pv": best_solution["pv_san"],
+                "steps": best_solution["steps"],
                 "motif": best_solution["tag"],
                 "why": best_solution["text"],
                 "arr": best_solution["arrows"],
@@ -407,7 +438,7 @@ def enrich_puzzle_candidates(
             cp_user = sc.score(mate_score=10000) * sign
             mw = sc.mate()
             mate_user = (mw * sign) if mw is not None else None
-            opp_pv = [m.uci() for m in inf.get("pv", [])[:4]]
+            opp_pv = [m.uci() for m in inf.get("pv", [])[:5]]
 
         wp_user = round(win_prob(cp_user), 1)
         is_accepted = (best_wp - wp_user) <= ACCEPTED_MOVE_WP_TOLERANCE and wp_user >= 45.0
@@ -416,7 +447,7 @@ def enrich_puzzle_candidates(
             pre_move_mate = mate_user
             if mate_user is not None and (mate_user > 0 or (mate_user == 0 and b_after.is_checkmate())):
                 pre_move_mate = mate_user + 1
-            exp_good = explain_best_move(board_before, mv, cp_user, pre_move_mate, [u] + opp_pv)
+            exp_good = explain_best_move(board_before, mv, cp_user, pre_move_mate, [u] + opp_pv, opp_threat=opp_threat)
             candidates[u] = {
                 "s": san,
                 "ok": True,
@@ -425,6 +456,7 @@ def enrich_puzzle_candidates(
                 "cp": cp_user,
                 "wp": wp_user,
                 "pv": exp_good["pv_san"],
+                "steps": exp_good["steps"],
                 "motif": exp_good["tag"],
                 "why": exp_good["text"],
                 "arr": exp_good["arrows"],
@@ -450,6 +482,7 @@ def enrich_puzzle_candidates(
                 "ru": exp_bad["refutation_uci"],
                 "rs": exp_bad["refutation_san"],
                 "pv": exp_bad["pv_san"],
+                "steps": exp_bad["steps"],
                 "motif": exp_bad["motif"],
                 "why": exp_bad["why"],
                 "arr": exp_bad["arrows"],
@@ -462,6 +495,58 @@ def enrich_puzzle_candidates(
         "best_wp": best_wp_rounded,
     }
     return root_meta, best_solution, candidates
+
+
+def compute_puzzle_tags(
+    time_class: str,
+    is_fast: bool,
+    missed_gift: bool,
+    in_check: bool,
+    motif: str,
+    uncastled_late: bool,
+    fullmove: int,
+    solution_tag: str,
+    opening_fam: str,
+) -> list[str]:
+    """Derive weakness filter tags consistently for new and re-enriched puzzles."""
+    tags = [time_class]
+    if is_fast:
+        tags.append("fast_reflex")
+    if missed_gift:
+        tags.append("missed_gift")
+    if (
+        in_check
+        or "mate" in motif
+        or motif in {"king_safety_collapse", "allowed_perpetual_check"}
+        or uncastled_late
+        or solution_tag in {"castle_safety", "parry_mate_threat"}
+    ):
+        tags.append("king_danger")
+    if motif in {
+        "moved_onto_attacked_square",
+        "losing_trade",
+        "pinned_defender_tactic",
+        "abandoned_defense",
+        "outnumbered_defender",
+        "left_piece_hanging",
+        "missed_free_capture",
+        "allowed_fork",
+        "allowed_pin",
+        "allowed_skewer",
+        "multi_move_tactic",
+    }:
+        tags.append("tactics_hangs")
+    if fullmove <= 12 or opening_fam in {
+        "Queens Gambit Accepted",
+        "Scotch Game",
+        "Englund Gambit",
+        "Bishops Opening",
+        "Giuoco Piano",
+        "Italian Game",
+        "Ponziani Opening",
+    }:
+        tags.append("opening_leak")
+    return tags
 
 
 def extract_puzzles_from_game(
@@ -623,32 +708,17 @@ def extract_puzzles_from_game(
         phase = "opening" if fm <= 10 else ("middlegame" if fm <= 25 else "endgame")
         motif = played_cand["motif"]
 
-        tags = [t_class]
-        if is_fast:
-            tags.append("fast_reflex")
-        if missed_gift:
-            tags.append("missed_gift")
-        if pl["in_check"] or "mate" in motif or (pl["uncastled"] and fm >= 11) or solution["tag"] == "castle_safety":
-            tags.append("king_danger")
-        if motif in {
-            "moved_onto_attacked_square",
-            "losing_trade",
-            "abandoned_defense",
-            "left_piece_hanging",
-            "missed_free_capture",
-            "allowed_fork",
-        }:
-            tags.append("tactics_hangs")
-        if fm <= 12 or opening_fam in {
-            "Queens Gambit Accepted",
-            "Scotch Game",
-            "Englund Gambit",
-            "Bishops Opening",
-            "Giuoco Piano",
-            "Italian Game",
-            "Ponziani Opening",
-        }:
-            tags.append("opening_leak")
+        tags = compute_puzzle_tags(
+            time_class=t_class,
+            is_fast=is_fast,
+            missed_gift=missed_gift,
+            in_check=pl["in_check"],
+            motif=motif,
+            uncastled_late=(pl["uncastled"] and fm >= 11),
+            fullmove=fm,
+            solution_tag=solution["tag"],
+            opening_fam=opening_fam,
+        )
 
         color_str = "white" if is_white else "black"
         setup_san = None

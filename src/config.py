@@ -12,8 +12,9 @@ PUBLIC_DIR = ROOT_DIR / "public"
 PUBLIC_DATA_PATH = PUBLIC_DIR / "data.json"
 
 CHESSCOM_USERNAME = "apilaskowski"
-USER_AGENT = "ChessTrainerBlunderDojo/1.0 (https://github.com/apilaskowski/chess_trainer)"
+USER_AGENT = "ChessTrainerBlunderDojo/2.0 (https://github.com/apilaskowski/chess_trainer)"
 LOCAL_TIMEZONE = "Europe/Warsaw"
+SCHEMA_VERSION = 2
 
 # Stockfish & Blunder Extraction Thresholds
 STOCKFISH_SCAN_NODES = 4500

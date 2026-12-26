@@ -95,7 +95,7 @@
       }
     }
 
-    setPosition({ state, orientation, candidates, interactive, lastMove, checkSq, arrows }) {
+    setPosition({ state, orientation, candidates, interactive, lastMove, checkSq, arrows, animateFromTo }) {
       this._clearDragGhost();
       if (state) this.state = state;
       if (orientation) this.orientation = orientation;
@@ -106,7 +106,7 @@
       if (arrows !== undefined) this.arrows = arrows || [];
       this.selectedSq = null;
       this.promoModal.classList.add('hidden');
-      this.render();
+      this.render(animateFromTo || null);
     }
 
     setInteractive(flag) {
@@ -262,7 +262,7 @@
       this.promoModal.classList.remove('hidden');
     }
 
-    render() {
+    render(animateFromTo) {
       this.squaresLayer.innerHTML = '';
       const legalTargets = this.selectedSq ? this._legalTargetsFrom(this.selectedSq) : {};
 
@@ -312,6 +312,29 @@
           }
 
           this.squaresLayer.appendChild(sqEl);
+        }
+      }
+
+      if (animateFromTo && animateFromTo.length === 2 && animateFromTo[0] !== animateFromTo[1]) {
+        const [fromSq, toSq] = animateFromTo;
+        const toEl = this.squaresLayer.querySelector(`[data-sq="${toSq}"]`);
+        const pWrap = toEl ? toEl.querySelector('.piece-svg-wrap') : null;
+        if (pWrap) {
+          const fc = ChessRules.sqToCoords(fromSq);
+          const tc = ChessRules.sqToCoords(toSq);
+          const fromCol = this.orientation === 'white' ? fc.file : 7 - fc.file;
+          const fromRow = this.orientation === 'white' ? 7 - fc.rank : fc.rank;
+          const toCol = this.orientation === 'white' ? tc.file : 7 - tc.file;
+          const toRow = this.orientation === 'white' ? 7 - tc.rank : tc.rank;
+          const dxPct = ((fromCol - toCol) * 100) / 0.88;
+          const dyPct = ((fromRow - toRow) * 100) / 0.88;
+          pWrap.style.transition = 'none';
+          pWrap.style.zIndex = '9';
+          pWrap.style.transform = `translate(${dxPct}%, ${dyPct}%)`;
+          // Force reflow so browser starts transition cleanly
+          void pWrap.getBoundingClientRect();
+          pWrap.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+          pWrap.style.transform = 'translate(0, 0)';
         }
       }
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chess-trainer-dojo-v2';
+const CACHE_NAME = 'chess-trainer-dojo-v3';
 const DATA_CACHE_KEY = './data.json';
 const SHELL_ASSETS = [
   './',
