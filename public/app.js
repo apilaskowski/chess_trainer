@@ -1,16 +1,17 @@
 /**
- * My Blunder Dojo — Main Application Controller
+ * My Blunder Dojo — Main Application Controller (v2)
  * Features:
  *  - 5-second toggleable Think Gate (anti-Bullet impulse retraining)
- *  - Zero-spoiler interactive refutation playout & tactical SVG arrows for ANY legal move
- *  - Side-by-side "Why Best Move Works" vs. "Why Your Game Move Failed" post-solve review
- *  - "What-If" candidate explorer + Anki-style spaced repetition in localStorage
+ *  - Multi-ply Interactive Animated Line Player (smooth piece gliding + step controls + live captions)
+ *  - Two-stage Socratic Hint ladder (Stage 1: zero piece/square spoilers; Stage 2: piece nudge)
+ *  - Side-by-side "Why Best Move Works" vs. "Why Your Game Move Failed" + What-If Explorer
  */
 (function () {
   'use strict';
 
   const STORAGE_KEY_SRS = 'blunder_dojo_srs_v1';
   const STORAGE_KEY_SETTINGS = 'blunder_dojo_settings_v1';
+  const AUTO_STEP_DELAY_MS = 950;
 
   const FILTERS = [
     { id: 'due', label: '🔥 Priority Queue' },
@@ -35,13 +36,22 @@
   // Per-puzzle session state
   let puzzlePhase = 'thinking'; // 'thinking' | 'refuted' | 'solved'
   let wrongAttempts = 0;
-  let hintShown = false;
+  let hintLevel = 0; // 0 = none, 1 = threat/concept focus, 2 = piece nudge
   let solvedWithUci = null;
   let wasRevealed = false;
   let setupAnimPending = false;
   let gateTimerId = null;
   let animTimerId = null;
   let activePreviewUci = null;
+
+  // Multi-move Animated Line Player state
+  let linePlayer = {
+    steps: [], // [{ u, s, c, a }, ...]
+    isGood: false,
+    stepIdx: 0, // -1 = puzzle root position, 0..N-1 = after steps[0..stepIdx]
+    playing: false,
+    timerId: null,
+  };
 
   function loadJson(key, fallback) {
     try {
@@ -91,15 +101,14 @@
 
     if (revealed) {
       nextBox = 0;
-      intervalHours = 2; // Review again soon
+      intervalHours = 2;
       srsState.streak = 0;
     } else if (solvedCleanFirstTry) {
       nextBox = Math.min(4, prev.box + 2);
-      const intervals = [4, 18, 72, 168, 336]; // 4h, 18h, 3d, 7d, 14d
+      const intervals = [4, 18, 72, 168, 336];
       intervalHours = intervals[nextBox];
       srsState.streak = (srsState.streak || 0) + 1;
     } else {
-      // Solved after retry/hint
       nextBox = Math.max(1, prev.box);
       intervalHours = 12;
       srsState.streak = (srsState.streak || 0) + 1;
@@ -126,7 +135,6 @@
     const all = appData.puzzles || [];
     let list = all.filter((p) => matchesFilter(p, activeFilter));
     if (activeFilter === 'due' && list.length === 0) {
-      // Fallback to all puzzles if everything due today is cleared
       list = all.slice();
     }
     filteredPuzzles = list;
@@ -188,13 +196,24 @@
     setupAnimPending = false;
   }
 
+  function stopLinePlayer() {
+    if (linePlayer.timerId) {
+      clearTimeout(linePlayer.timerId);
+      linePlayer.timerId = null;
+    }
+    linePlayer.playing = false;
+    syncLineAnimatorDom();
+  }
+
   function clearTimers() {
     clearGateTimer();
     clearAnimTimer();
+    stopLinePlayer();
   }
 
   function snapBoardToPuzzleTarget(pz, interactiveFlag) {
     clearAnimTimer();
+    stopLinePlayer();
     const targetState = ChessRules.parseFen(pz.fen);
     const checkSq = pz.in_check ? ChessRules.findKingSquare(targetState, pz.user_color[0]) : null;
     const lastMv = pz.setup_move_uci ? [pz.setup_move_uci.slice(0, 2), pz.setup_move_uci.slice(2, 4)] : null;
@@ -209,18 +228,244 @@
     });
   }
 
+  // --- Multi-Move Animated Line Player ---
+
+  function buildFallbackSteps(pz, uci, cand) {
+    if (cand && Array.isArray(cand.steps) && cand.steps.length > 0) {
+      return cand.steps;
+    }
+    const steps = [{ u: uci, s: cand ? cand.s : uci, c: cand ? cand.why : '', a: (cand && cand.arr) || [] }];
+    if (cand && cand.ru) {
+      steps.push({
+        u: cand.ru,
+        s: cand.rs || cand.ru,
+        c: cand.why || '',
+        a: cand.arr || [],
+      });
+    }
+    return steps;
+  }
+
+  function applyLineStepToBoard(pz, targetIdx, animateSlide) {
+    const prevIdx = linePlayer.stepIdx;
+    linePlayer.stepIdx = targetIdx;
+    let st = ChessRules.parseFen(pz.fen);
+
+    if (targetIdx < 0) {
+      const checkSq = pz.in_check ? ChessRules.findKingSquare(st, pz.user_color[0]) : null;
+      const lastMv = pz.setup_move_uci ? [pz.setup_move_uci.slice(0, 2), pz.setup_move_uci.slice(2, 4)] : null;
+      board.setPosition({
+        state: st,
+        orientation: board.orientation || pz.user_color,
+        candidates: pz.candidates,
+        interactive: false,
+        lastMove: lastMv,
+        checkSq: checkSq,
+        arrows: [],
+      });
+      syncLineAnimatorDom();
+      return;
+    }
+
+    for (let i = 0; i <= targetIdx && i < linePlayer.steps.length; i++) {
+      st = ChessRules.applyUciMove(st, linePlayer.steps[i].u);
+    }
+    const curStep = linePlayer.steps[targetIdx];
+    const mvUci = curStep.u;
+    const fromTo = [mvUci.slice(0, 2), mvUci.slice(2, 4)];
+    const shouldGlide = animateSlide && targetIdx === prevIdx + 1;
+
+    board.setPosition({
+      state: st,
+      orientation: board.orientation || pz.user_color,
+      candidates: pz.candidates,
+      interactive: false,
+      lastMove: fromTo,
+      checkSq: null,
+      arrows: curStep.a || [],
+      animateFromTo: shouldGlide ? fromTo : null,
+    });
+    syncLineAnimatorDom();
+  }
+
+  function startLineAutoPlay(pz, steps, isGood, startFromZero) {
+    stopLinePlayer();
+    linePlayer.steps = steps || [];
+    linePlayer.isGood = Boolean(isGood);
+    if (!linePlayer.steps.length) return;
+
+    if (startFromZero) {
+      linePlayer.stepIdx = -1;
+      applyLineStepToBoard(pz, 0, true);
+    }
+
+    if (linePlayer.stepIdx >= linePlayer.steps.length - 1) {
+      syncLineAnimatorDom();
+      return;
+    }
+
+    linePlayer.playing = true;
+    syncLineAnimatorDom();
+
+    const tick = () => {
+      if (!linePlayer.playing) return;
+      const nextIdx = linePlayer.stepIdx + 1;
+      if (nextIdx < linePlayer.steps.length) {
+        applyLineStepToBoard(pz, nextIdx, true);
+        if (nextIdx < linePlayer.steps.length - 1) {
+          linePlayer.timerId = setTimeout(tick, AUTO_STEP_DELAY_MS);
+        } else {
+          linePlayer.playing = false;
+          linePlayer.timerId = null;
+          syncLineAnimatorDom();
+        }
+      } else {
+        linePlayer.playing = false;
+        linePlayer.timerId = null;
+        syncLineAnimatorDom();
+      }
+    };
+
+    linePlayer.timerId = setTimeout(tick, AUTO_STEP_DELAY_MS);
+  }
+
+  function renderLineAnimatorHtml() {
+    if (!linePlayer.steps || !linePlayer.steps.length) return '';
+    const toneCls = linePlayer.isGood ? 'good-step' : 'bad-step';
+    const capToneCls = linePlayer.isGood ? 'good-caption' : 'bad-caption';
+
+    let pills = `<button type="button" class="anim-step-pill ${linePlayer.stepIdx === -1 ? 'active-step' : ''}" data-step="-1">Start</button>`;
+    linePlayer.steps.forEach((st, idx) => {
+      const act = linePlayer.stepIdx === idx ? `active-step ${toneCls}` : '';
+      pills += `<button type="button" class="anim-step-pill ${act}" data-step="${idx}">${escapeHtml(st.s)}</button>`;
+    });
+
+    const curCaption =
+      linePlayer.stepIdx >= 0 && linePlayer.steps[linePlayer.stepIdx]
+        ? linePlayer.steps[linePlayer.stepIdx].c
+        : 'Starting puzzle position before your move.';
+
+    return `
+      <div class="animator-box" id="line-animator-box">
+        <div class="animator-top">
+          <span class="animator-label">🎬 Animated Move-by-Move Breakdown</span>
+          <div class="animator-controls">
+            <button type="button" class="anim-ctrl-btn" id="anim-btn-start" title="Reset to position before move">⏮</button>
+            <button type="button" class="anim-ctrl-btn" id="anim-btn-prev" title="Previous move">◀</button>
+            <button type="button" class="anim-ctrl-btn anim-play-btn" id="anim-btn-play">${linePlayer.playing ? '⏸ Pause' : '▶ Replay'}</button>
+            <button type="button" class="anim-ctrl-btn" id="anim-btn-next" title="Next move">▶</button>
+          </div>
+        </div>
+        <div class="anim-steps-pills" id="anim-steps-pills">${pills}</div>
+        <div class="anim-caption-box ${capToneCls}" id="anim-caption-text">${escapeHtml(curCaption)}</div>
+      </div>
+    `;
+  }
+
+  function syncLineAnimatorDom() {
+    const box = document.getElementById('line-animator-box');
+    if (!box) return;
+    const toneCls = linePlayer.isGood ? 'good-step' : 'bad-step';
+
+    box.querySelectorAll('[data-step]').forEach((btn) => {
+      const idx = parseInt(btn.getAttribute('data-step'), 10);
+      btn.className = 'anim-step-pill';
+      if (idx === linePlayer.stepIdx) {
+        btn.classList.add('active-step');
+        if (idx >= 0) btn.classList.add(toneCls);
+      }
+    });
+
+    const capEl = document.getElementById('anim-caption-text');
+    if (capEl) {
+      capEl.textContent =
+        linePlayer.stepIdx >= 0 && linePlayer.steps[linePlayer.stepIdx]
+          ? linePlayer.steps[linePlayer.stepIdx].c
+          : 'Starting puzzle position before your move.';
+    }
+
+    const playBtn = document.getElementById('anim-btn-play');
+    if (playBtn) {
+      playBtn.textContent = linePlayer.playing ? '⏸ Pause' : '▶ Replay';
+    }
+    const prevBtn = document.getElementById('anim-btn-prev');
+    if (prevBtn) prevBtn.disabled = linePlayer.stepIdx <= -1;
+    const nextBtn = document.getElementById('anim-btn-next');
+    if (nextBtn) nextBtn.disabled = linePlayer.stepIdx >= linePlayer.steps.length - 1;
+  }
+
+  function wireLineAnimatorEvents(pz) {
+    const box = document.getElementById('line-animator-box');
+    if (!box) return;
+
+    box.querySelectorAll('[data-step]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        stopLinePlayer();
+        const idx = parseInt(btn.getAttribute('data-step'), 10);
+        applyLineStepToBoard(pz, idx, true);
+      });
+    });
+
+    const btnStart = document.getElementById('anim-btn-start');
+    if (btnStart) {
+      btnStart.addEventListener('click', () => {
+        stopLinePlayer();
+        applyLineStepToBoard(pz, -1, false);
+      });
+    }
+
+    const btnPrev = document.getElementById('anim-btn-prev');
+    if (btnPrev) {
+      btnPrev.addEventListener('click', () => {
+        stopLinePlayer();
+        if (linePlayer.stepIdx > -1) {
+          applyLineStepToBoard(pz, linePlayer.stepIdx - 1, false);
+        }
+      });
+    }
+
+    const btnNext = document.getElementById('anim-btn-next');
+    if (btnNext) {
+      btnNext.addEventListener('click', () => {
+        stopLinePlayer();
+        if (linePlayer.stepIdx < linePlayer.steps.length - 1) {
+          applyLineStepToBoard(pz, linePlayer.stepIdx + 1, true);
+        }
+      });
+    }
+
+    const btnPlay = document.getElementById('anim-btn-play');
+    if (btnPlay) {
+      btnPlay.addEventListener('click', () => {
+        if (linePlayer.playing) {
+          stopLinePlayer();
+        } else {
+          const fromStart = linePlayer.stepIdx >= linePlayer.steps.length - 1 || linePlayer.stepIdx < 0;
+          if (fromStart) {
+            startLineAutoPlay(pz, linePlayer.steps, linePlayer.isGood, true);
+          } else {
+            startLineAutoPlay(pz, linePlayer.steps, linePlayer.isGood, false);
+          }
+        }
+      });
+    }
+  }
+
+  // --- Puzzle Lifecycle ---
+
   function loadCurrentPuzzle(withThinkGate) {
     clearTimers();
     if (!filteredPuzzles.length) return;
     const pz = filteredPuzzles[currentIndex];
     puzzlePhase = 'thinking';
     wrongAttempts = 0;
-    hintShown = false;
+    hintLevel = 0;
     solvedWithUci = null;
     wasRevealed = false;
     activePreviewUci = null;
+    linePlayer.steps = [];
+    linePlayer.stepIdx = -1;
 
-    // Update top game metadata
     const modeBadge = document.getElementById('pz-mode-badge');
     modeBadge.textContent = `${pz.time_class.toUpperCase()} ${pz.time_control === '600' ? '10+0' : pz.time_control}`;
     modeBadge.className = `mode-badge ${pz.time_class === 'blitz' ? 'blitz' : ''}`;
@@ -244,10 +489,9 @@
     const targetState = ChessRules.parseFen(pz.fen);
     const checkSq = pz.in_check ? ChessRules.findKingSquare(targetState, pz.user_color[0]) : null;
     const lastMv = pz.setup_move_uci ? [pz.setup_move_uci.slice(0, 2), pz.setup_move_uci.slice(2, 4)] : null;
-
     const shouldGate = Boolean(withThinkGate && userSettings.thinkGateOn);
 
-    // Animate opponent's preceding move onto the board
+    // Smoothly animate opponent's preceding move onto the board
     if (pz.fen_setup && pz.setup_move_uci && pz.fen_setup !== pz.fen) {
       const setupState = ChessRules.parseFen(pz.fen_setup);
       setupAnimPending = true;
@@ -271,6 +515,7 @@
           lastMove: lastMv,
           checkSq: checkSq,
           arrows: [],
+          animateFromTo: lastMv,
         });
       }, 320);
     } else {
@@ -291,7 +536,7 @@
       hideThinkGate();
     }
 
-    renderThinkingCoachPanel(pz);
+    renderThinkingCoachPanel(pz, null);
   }
 
   function startThinkGate(pz) {
@@ -334,9 +579,18 @@
     document.getElementById('board-stage').classList.remove('gate-locked');
   }
 
+  function getPuzzleHints(pz) {
+    if (pz.solution && Array.isArray(pz.solution.hints) && pz.solution.hints.length >= 2) {
+      return pz.solution.hints;
+    }
+    const h1 = (pz.solution && pz.solution.hint) || 'Check what your opponent threatens next move before committing.';
+    return [h1, h1];
+  }
+
   function renderThinkingCoachPanel(pz, wrongMoveUci) {
     const container = document.getElementById('coach-body');
     const sideLabel = pz.user_color === 'white' ? 'White' : 'Black';
+    const hints = getPuzzleHints(pz);
 
     let contextPills = '';
     if (pz.missed_opp_blunder) {
@@ -368,8 +622,7 @@
       if (cand) {
         const headerLabel = cand.game
           ? `⚠ ${escapeHtml(cand.s)} was your actual game move!`
-          : `✗ ${escapeHtml(cand.s)} runs into a refutation`;
-        const pvText = cand.pv && cand.pv.length ? `Refutation: ${escapeHtml(cand.pv.join(' '))}` : '';
+          : `✗ Why ${escapeHtml(cand.s)} fails`;
         html += `
           <div class="feedback-box feedback-bad">
             <div class="fb-title">
@@ -377,17 +630,29 @@
               <span>${pz.wp_before}% → ${cand.wp}%</span>
             </div>
             <p class="fb-text">${escapeHtml(cand.why)}</p>
-            ${pvText ? `<div class="pv-line">${pvText}</div>` : ''}
           </div>
+          ${renderLineAnimatorHtml()}
         `;
       }
     }
 
-    if (hintShown && pz.solution && pz.solution.hint) {
+    if (hintLevel >= 1) {
       html += `
         <div class="feedback-box feedback-hint">
-          <div class="fb-title">💡 Coaching Hint</div>
-          <p class="fb-text">${escapeHtml(pz.solution.hint)}</p>
+          <div class="hint-list">
+            <div>
+              <div class="hint-stage-badge">🔍 Hint 1 • Board &amp; Threat Focus</div>
+              <p class="fb-text">${escapeHtml(hints[0])}</p>
+            </div>
+            ${
+              hintLevel >= 2
+                ? `<div style="border-top: 1px solid rgba(146,64,14,0.18); padding-top: 6px;">
+                     <div class="hint-stage-badge">💡 Hint 2 • Piece Nudge</div>
+                     <p class="fb-text">${escapeHtml(hints[1])}</p>
+                   </div>`
+                : ''
+            }
+          </div>
         </div>
       `;
     }
@@ -396,22 +661,35 @@
     if (wrongMoveUci) {
       html += '<button type="button" id="btn-rewind-try" class="btn-primary">↩ Rewind &amp; Try Again</button>';
     }
-    if (!hintShown) {
-      html += '<button type="button" id="btn-show-hint" class="btn-secondary">💡 Socratic Hint</button>';
+    if (hintLevel === 0) {
+      html += '<button type="button" id="btn-show-hint" class="btn-secondary">🔍 Hint 1: What\'s the Threat?</button>';
+    } else if (hintLevel === 1) {
+      html += '<button type="button" id="btn-show-hint-2" class="btn-secondary">💡 Hint 2: Which Piece?</button>';
     }
     html += '<button type="button" id="btn-reveal-sol" class="btn-secondary">👁 Reveal Best Move</button>';
     html += '</div>';
 
     container.innerHTML = html;
 
+    if (wrongMoveUci) {
+      wireLineAnimatorEvents(pz);
+    }
+
     const btnRewind = document.getElementById('btn-rewind-try');
     if (btnRewind) {
       btnRewind.addEventListener('click', () => rewindToPuzzleStart(pz));
     }
-    const btnHint = document.getElementById('btn-show-hint');
-    if (btnHint) {
-      btnHint.addEventListener('click', () => {
-        hintShown = true;
+    const btnHint1 = document.getElementById('btn-show-hint');
+    if (btnHint1) {
+      btnHint1.addEventListener('click', () => {
+        hintLevel = 1;
+        renderThinkingCoachPanel(pz, wrongMoveUci);
+      });
+    }
+    const btnHint2 = document.getElementById('btn-show-hint-2');
+    if (btnHint2) {
+      btnHint2.addEventListener('click', () => {
+        hintLevel = 2;
         renderThinkingCoachPanel(pz, wrongMoveUci);
       });
     }
@@ -425,19 +703,9 @@
     clearTimers();
     hideThinkGate();
     puzzlePhase = 'thinking';
-    const targetState = ChessRules.parseFen(pz.fen);
-    const checkSq = pz.in_check ? ChessRules.findKingSquare(targetState, pz.user_color[0]) : null;
-    const lastMv = pz.setup_move_uci ? [pz.setup_move_uci.slice(0, 2), pz.setup_move_uci.slice(2, 4)] : null;
-
-    board.setPosition({
-      state: targetState,
-      orientation: board.orientation,
-      candidates: pz.candidates,
-      interactive: true,
-      lastMove: lastMv,
-      checkSq: checkSq,
-      arrows: [],
-    });
+    linePlayer.steps = [];
+    linePlayer.stepIdx = -1;
+    snapBoardToPuzzleTarget(pz, true);
     renderThinkingCoachPanel(pz, null);
   }
 
@@ -452,67 +720,34 @@
 
     // If already solved, user is exploring "What-If" moves interactively!
     if (puzzlePhase === 'solved') {
-      previewCandidateOnBoard(pz, uci);
+      animateCandidateLine(pz, uci);
       renderSolvedCoachPanel(pz, solvedWithUci || pz.best_uci, wasRevealed, uci);
+      wireLineAnimatorEvents(pz);
       return;
     }
 
-    const baseState = ChessRules.parseFen(pz.fen);
-    const afterUserState = ChessRules.applyUciMove(baseState, uci);
-
     if (cand.ok) {
-      // Winning / Accepted Move!
-      const cleanFirstTry = wrongAttempts === 0 && !hintShown;
+      const cleanFirstTry = wrongAttempts === 0 && hintLevel === 0;
       puzzlePhase = 'solved';
       solvedWithUci = uci;
       wasRevealed = false;
       activePreviewUci = uci;
       recordPuzzleOutcome(pz.id, cleanFirstTry, false);
 
-      board.setPosition({
-        state: afterUserState,
-        orientation: board.orientation,
-        candidates: pz.candidates,
-        interactive: false,
-        lastMove: [uci.slice(0, 2), uci.slice(2, 4)],
-        checkSq: null,
-        arrows: cand.arr || [[uci.slice(0, 2), uci.slice(2, 4), 'green']],
-      });
+      const steps = buildFallbackSteps(pz, uci, cand);
+      linePlayer.steps = steps;
+      linePlayer.isGood = true;
       renderSolvedCoachPanel(pz, uci, false, uci);
+      wireLineAnimatorEvents(pz);
+      startLineAutoPlay(pz, steps, true, true);
     } else {
-      // Wrong Move -> Show move, then animate Stockfish's refutation & arrows!
       wrongAttempts += 1;
       puzzlePhase = 'refuted';
-
-      board.setPosition({
-        state: afterUserState,
-        orientation: board.orientation,
-        candidates: pz.candidates,
-        interactive: false,
-        lastMove: [uci.slice(0, 2), uci.slice(2, 4)],
-        checkSq: null,
-        arrows: [],
-      });
-
-      animTimerId = setTimeout(() => {
-        let stateToShow = afterUserState;
-        let lastMv = [uci.slice(0, 2), uci.slice(2, 4)];
-        if (cand.ru) {
-          stateToShow = ChessRules.applyUciMove(afterUserState, cand.ru);
-          lastMv = [cand.ru.slice(0, 2), cand.ru.slice(2, 4)];
-        }
-        board.setPosition({
-          state: stateToShow,
-          orientation: board.orientation,
-          candidates: pz.candidates,
-          interactive: false,
-          lastMove: lastMv,
-          checkSq: null,
-          arrows: cand.arr || [],
-        });
-      }, 380);
-
+      const steps = buildFallbackSteps(pz, uci, cand);
+      linePlayer.steps = steps;
+      linePlayer.isGood = false;
       renderThinkingCoachPanel(pz, uci);
+      startLineAutoPlay(pz, steps, false, true);
     }
   }
 
@@ -524,95 +759,59 @@
     wasRevealed = true;
     activePreviewUci = pz.best_uci;
     recordPuzzleOutcome(pz.id, false, true);
-    previewCandidateOnBoard(pz, pz.best_uci);
+
+    const bestCand = pz.candidates[pz.best_uci];
+    const steps = buildFallbackSteps(pz, pz.best_uci, bestCand);
+    linePlayer.steps = steps;
+    linePlayer.isGood = true;
     renderSolvedCoachPanel(pz, pz.best_uci, true, pz.best_uci);
+    wireLineAnimatorEvents(pz);
+    startLineAutoPlay(pz, steps, true, true);
   }
 
-  function previewCandidateOnBoard(pz, uci) {
+  function animateCandidateLine(pz, uci) {
     clearTimers();
     activePreviewUci = uci;
     const cand = pz.candidates[uci];
     if (!cand) return;
-
-    const baseState = ChessRules.parseFen(pz.fen);
-    const afterUser = ChessRules.applyUciMove(baseState, uci);
-
-    if (cand.ok) {
-      board.setPosition({
-        state: afterUser,
-        orientation: board.orientation,
-        candidates: pz.candidates,
-        interactive: false,
-        lastMove: [uci.slice(0, 2), uci.slice(2, 4)],
-        checkSq: null,
-        arrows: cand.arr || [[uci.slice(0, 2), uci.slice(2, 4), 'green']],
-      });
-    } else {
-      board.setPosition({
-        state: afterUser,
-        orientation: board.orientation,
-        candidates: pz.candidates,
-        interactive: false,
-        lastMove: [uci.slice(0, 2), uci.slice(2, 4)],
-        checkSq: null,
-        arrows: [],
-      });
-      animTimerId = setTimeout(() => {
-        let refState = afterUser;
-        let lastMv = [uci.slice(0, 2), uci.slice(2, 4)];
-        if (cand.ru) {
-          refState = ChessRules.applyUciMove(afterUser, cand.ru);
-          lastMv = [cand.ru.slice(0, 2), cand.ru.slice(2, 4)];
-        }
-        board.setPosition({
-          state: refState,
-          orientation: board.orientation,
-          candidates: pz.candidates,
-          interactive: false,
-          lastMove: lastMv,
-          checkSq: null,
-          arrows: cand.arr || [],
-        });
-      }, 340);
-    }
+    const steps = buildFallbackSteps(pz, uci, cand);
+    startLineAutoPlay(pz, steps, Boolean(cand.ok), true);
   }
 
-  function renderSolvedCoachPanel(pz, solvedWithUci, wasRevealed, previewUci) {
+  function renderSolvedCoachPanel(pz, solvedUci, revealedFlag, previewUci) {
     const container = document.getElementById('coach-body');
     const gameCand = pz.candidates[pz.played_uci];
-    const solvedCand = pz.candidates[solvedWithUci] || pz.candidates[pz.best_uci];
+    const solvedCand = pz.candidates[solvedUci] || pz.candidates[pz.best_uci];
     const previewCand = pz.candidates[previewUci];
 
     let bannerTitle = '✅ Solved on 1st Try!';
-    if (wasRevealed) {
+    if (revealedFlag) {
       bannerTitle = '👁 Solution Revealed — Queued for Review';
-    } else if (wrongAttempts > 0 || hintShown) {
+    } else if (wrongAttempts > 0 || hintLevel > 0) {
       bannerTitle = '✅ Found It! Queued for Reinforcement';
     }
 
     const altNote =
-      solvedWithUci !== pz.best_uci && solvedCand
+      solvedUci !== pz.best_uci && solvedCand
         ? `<p class="fb-text"><strong>${escapeHtml(solvedCand.s)}</strong> (${solvedCand.wp}% win prob) also works! Stockfish's top choice was <strong>${escapeHtml(pz.best_san)}</strong> (${pz.wp_before}%).</p>`
         : '';
 
-    // Pick top tempting wrong moves for 1-tap exploration
     const wrongEntries = Object.entries(pz.candidates)
       .filter(([u, c]) => !c.ok && u !== pz.played_uci)
       .sort((a, b) => b[1].cp - a[1].cp)
       .slice(0, 4);
 
-    let chipsHtml = `<button type="button" class="cand-chip chip-best ${previewUci === pz.best_uci ? 'active-preview' : ''}" data-uci="${pz.best_uci}">✅ ${escapeHtml(pz.best_san)} (Best)</button>`;
+    let chipsHtml = `<button type="button" class="cand-chip chip-best ${previewUci === pz.best_uci ? 'active-preview' : ''}" data-uci="${pz.best_uci}">▶ ${escapeHtml(pz.best_san)} (Best)</button>`;
     if (gameCand) {
-      chipsHtml += `<button type="button" class="cand-chip chip-game ${previewUci === pz.played_uci ? 'active-preview' : ''}" data-uci="${pz.played_uci}">⚠ ${escapeHtml(pz.played_san)} (Your move)</button>`;
+      chipsHtml += `<button type="button" class="cand-chip chip-game ${previewUci === pz.played_uci ? 'active-preview' : ''}" data-uci="${pz.played_uci}">▶ ${escapeHtml(pz.played_san)} (Your move)</button>`;
     }
     for (const [u, c] of wrongEntries) {
-      chipsHtml += `<button type="button" class="cand-chip ${previewUci === u ? 'active-preview' : ''}" data-uci="${u}">${escapeHtml(c.s)}</button>`;
+      chipsHtml += `<button type="button" class="cand-chip ${previewUci === u ? 'active-preview' : ''}" data-uci="${u}">▶ ${escapeHtml(c.s)}</button>`;
     }
     chipsHtml += `<button type="button" class="cand-chip" id="btn-sandbox-drag">✋ Drag Any Move</button>`;
 
     let previewDetailHtml = '';
     if (previewCand && previewUci !== pz.best_uci && previewUci !== pz.played_uci) {
-      const pvLine = previewCand.pv && previewCand.pv.length ? ` (${escapeHtml(previewCand.pv.join(' '))})` : '';
       const sideCls = previewCand.ok ? 'good-side' : 'bad-side';
       const statusTag = previewCand.ok ? '✅ Also Playable' : '✗ Refuted';
       previewDetailHtml = `
@@ -621,7 +820,7 @@
             <span>What-If: ${escapeHtml(previewCand.s)} (${statusTag})</span>
             <span>${previewCand.wp}% Win Prob</span>
           </div>
-          <p class="compare-body">${escapeHtml(previewCand.why)}${pvLine}</p>
+          <p class="compare-body">${escapeHtml(previewCand.why)}</p>
         </div>
       `;
     }
@@ -629,7 +828,7 @@
     const spentNote = pz.spent_sec !== null ? ` in ${pz.spent_sec}s` : '';
 
     container.innerHTML = `
-      <div class="feedback-box ${wasRevealed ? 'feedback-hint' : 'feedback-good'}">
+      <div class="feedback-box ${revealedFlag ? 'feedback-hint' : 'feedback-good'}">
         <div class="fb-title">
           <span>${bannerTitle}</span>
           <span>${escapeHtml(pz.solution.title || '')}</span>
@@ -637,13 +836,16 @@
         ${altNote}
       </div>
 
+      ${renderLineAnimatorHtml()}
+
       <div class="compare-stack">
         <div class="compare-card good-side">
           <div class="compare-header">
-            <span>✅ Why ${escapeHtml(pz.best_san)} Is Good</span>
+            <span>✅ Why ${escapeHtml(pz.best_san)} Helps</span>
             <span>${pz.wp_before}% Win Prob</span>
           </div>
           <p class="compare-body">${escapeHtml(pz.solution.text)}</p>
+          <button type="button" class="inline-watch-btn" data-watch-uci="${pz.best_uci}">▶ Animate ${escapeHtml(pz.best_san)} on Board</button>
         </div>
 
         ${
@@ -651,10 +853,11 @@
             ? `
         <div class="compare-card bad-side">
           <div class="compare-header">
-            <span>❌ Your Game Move: ${escapeHtml(pz.played_san)}${spentNote}</span>
+            <span>❌ Why Your Move (${escapeHtml(pz.played_san)}${spentNote}) Failed</span>
             <span>Dropped to ${pz.wp_played}%</span>
           </div>
           <p class="compare-body">${escapeHtml(gameCand.why)}</p>
+          <button type="button" class="inline-watch-btn" data-watch-uci="${pz.played_uci}">▶ Animate ${escapeHtml(pz.played_san)} Refutation</button>
         </div>`
             : ''
         }
@@ -663,7 +866,7 @@
       </div>
 
       <div class="explorer-box">
-        <div class="explorer-title">🔬 Interactive "Why Is It Bad?" Move Explorer</div>
+        <div class="explorer-title">🔬 Watch Any Candidate Move Unfold on the Board</div>
         <div class="candidate-chips" id="explorer-chips">${chipsHtml}</div>
       </div>
 
@@ -672,29 +875,25 @@
       </div>
     `;
 
-    document.querySelectorAll('#explorer-chips [data-uci]').forEach((btn) => {
+    container.querySelectorAll('[data-watch-uci], #explorer-chips [data-uci]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const u = btn.getAttribute('data-uci');
-        previewCandidateOnBoard(pz, u);
-        renderSolvedCoachPanel(pz, solvedWithUci, wasRevealed, u);
+        const u = btn.getAttribute('data-watch-uci') || btn.getAttribute('data-uci');
+        const cand = pz.candidates[u];
+        if (!cand) return;
+        const steps = buildFallbackSteps(pz, u, cand);
+        linePlayer.steps = steps;
+        linePlayer.isGood = Boolean(cand.ok);
+        activePreviewUci = u;
+        renderSolvedCoachPanel(pz, solvedUci, revealedFlag, u);
+        wireLineAnimatorEvents(pz);
+        startLineAutoPlay(pz, steps, Boolean(cand.ok), true);
       });
     });
 
     const btnDrag = document.getElementById('btn-sandbox-drag');
     if (btnDrag) {
       btnDrag.addEventListener('click', () => {
-        clearTimers();
-        const targetState = ChessRules.parseFen(pz.fen);
-        const checkSq = pz.in_check ? ChessRules.findKingSquare(targetState, pz.user_color[0]) : null;
-        board.setPosition({
-          state: targetState,
-          orientation: board.orientation,
-          candidates: pz.candidates,
-          interactive: true,
-          lastMove: pz.setup_move_uci ? [pz.setup_move_uci.slice(0, 2), pz.setup_move_uci.slice(2, 4)] : null,
-          checkSq: checkSq,
-          arrows: [],
-        });
+        snapBoardToPuzzleTarget(pz, true);
       });
     }
 
@@ -715,7 +914,6 @@
       document.getElementById('profile-link').href = appData.player.url;
     }
 
-    // 1. Ratings grid
     const rg = document.getElementById('ratings-grid');
     const modes = [
       { key: 'rapid', label: 'Rapid (10+0)' },
@@ -742,7 +940,6 @@
     `;
     rg.innerHTML = rgHtml;
 
-    // 2. Rolling Habit Cards
     const hg = document.getElementById('habits-grid');
     let hgHtml = '';
     for (const h of habits || []) {
@@ -771,7 +968,6 @@
     }
     hg.innerHTML = hgHtml;
 
-    // 3. Diagnostics Grid (Color & 5+0 vs 3+2)
     const dg = document.getElementById('diagnostics-grid');
     const diagTiles = [
       { title: 'Rapid as White', d: cs.rapid_white },
@@ -790,7 +986,6 @@
       )
       .join('');
 
-    // 4. Openings lists
     renderOpeningsList('openings-white-list', (openings && openings.white) || []);
     renderOpeningsList('openings-black-list', (openings && openings.black) || []);
   }
@@ -839,7 +1034,6 @@
   }
 
   function wireUiEvents() {
-    // Tab switching
     document.querySelectorAll('.tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tab = btn.dataset.tab;
@@ -852,7 +1046,6 @@
       });
     });
 
-    // Think Gate toggle
     document.getElementById('think-gate-toggle').addEventListener('click', () => {
       userSettings.thinkGateOn = !userSettings.thinkGateOn;
       saveSettings();
@@ -871,20 +1064,36 @@
       }
     });
 
-    // Board controls
     document.getElementById('btn-prev-puzzle').addEventListener('click', () => stepPuzzle(-1));
     document.getElementById('btn-next-puzzle-sm').addEventListener('click', () => stepPuzzle(1));
     document.getElementById('btn-flip-board').addEventListener('click', () => board.flip());
 
-    // Keyboard navigation
     window.addEventListener('keydown', (e) => {
       if (document.getElementById('view-dojo').classList.contains('hidden')) return;
+      const pz = filteredPuzzles[currentIndex];
+      if (linePlayer.steps && linePlayer.steps.length > 0 && pz && !e.shiftKey) {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          stopLinePlayer();
+          if (linePlayer.stepIdx < linePlayer.steps.length - 1) {
+            applyLineStepToBoard(pz, linePlayer.stepIdx + 1, true);
+          }
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          stopLinePlayer();
+          if (linePlayer.stepIdx > -1) {
+            applyLineStepToBoard(pz, linePlayer.stepIdx - 1, false);
+          }
+          return;
+        }
+      }
       if (e.key === 'ArrowRight') stepPuzzle(1);
       if (e.key === 'ArrowLeft') stepPuzzle(-1);
       if (e.key === 'f' || e.key === 'F') board.flip();
     });
 
-    // Reset progress
     document.getElementById('btn-reset-progress').addEventListener('click', () => {
       if (window.confirm('Reset local spaced-repetition mastery and streak?')) {
         srsState = { cards: {}, streak: 0 };

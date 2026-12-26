@@ -1,4 +1,4 @@
-"""Contract and integrity tests for public/data.json and PWA frontend assets."""
+"""Contract and integrity tests for v2 public/data.json, zero-spoiler hints, animated steps, and PWA assets."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ class TestFrontendAssets(unittest.TestCase):
         ]:
             self.assertIn(hook, html)
 
-    def test_pwa_caching_and_interaction_regressions(self) -> None:
+    def test_pwa_caching_animation_and_interaction_regressions(self) -> None:
         sw_js = (PUBLIC_DIR / "sw.js").read_text(encoding="utf-8")
         self.assertIn("DATA_CACHE_KEY = './data.json'", sw_js)
         self.assertIn("if (!resp.ok)", sw_js)
@@ -54,16 +54,19 @@ class TestFrontendAssets(unittest.TestCase):
         self.assertIn("pointercancel", board_js)
         self.assertIn("_clearDragGhost", board_js)
         self.assertIn("e.isPrimary", board_js)
+        self.assertIn("animateFromTo", board_js)
 
         app_js = (PUBLIC_DIR / "app.js").read_text(encoding="utf-8")
         self.assertIn("clearGateTimer()", app_js)
         self.assertIn("snapBoardToPuzzleTarget", app_js)
         self.assertIn("solvedWithUci", app_js)
+        self.assertIn("startLineAutoPlay", app_js)
+        self.assertIn("btn-show-hint-2", app_js)
         self.assertNotIn("data.json?t=", app_js)
 
-    def test_published_data_json_contract_and_complete_candidates(self) -> None:
+    def test_published_data_json_contract_steps_and_zero_spoiler_hints(self) -> None:
         data = json.loads((PUBLIC_DIR / "data.json").read_text(encoding="utf-8"))
-        self.assertEqual(data.get("schema_version"), 1)
+        self.assertEqual(data.get("schema_version"), 2)
         self.assertEqual(data["player"]["username"].lower(), "apilaskowski")
 
         kpis = data["kpis"]
@@ -77,7 +80,6 @@ class TestFrontendAssets(unittest.TestCase):
             board = chess.Board(pz["fen"])
             legal_ucis = {m.uci() for m in board.legal_moves}
             cand_ucis = set(pz["candidates"].keys())
-            # Every FIDE-legal move in the puzzle FEN must have a pre-computed interactive entry
             self.assertEqual(
                 legal_ucis,
                 cand_ucis,
@@ -88,10 +90,28 @@ class TestFrontendAssets(unittest.TestCase):
             self.assertTrue(best_cand["ok"])
             self.assertEqual(pz["solution"]["text"], best_cand["why"])
             self.assertEqual(pz["solution"]["pv_san"], best_cand["pv"])
+
+            # Verify 2-stage hints & Stage-1 zero-spoiler invariant
+            hints = pz["solution"].get("hints", [])
+            self.assertEqual(len(hints), 2, f"Puzzle {pz['id']} missing 2-stage hints")
+            from_sq = pz["best_uci"][:2]
+            self.assertNotIn(f"from {from_sq}", hints[0], f"Stage-1 hint spoiled origin square on {pz['id']}")
+            self.assertNotIn(pz["best_san"], hints[0], f"Stage-1 hint spoiled best_san on {pz['id']}")
+            self.assertNotIn(pz["best_san"], hints[1], f"Stage-2 hint spoiled destination move on {pz['id']}")
+
+            # Verify legal step-by-step animation timeline on best move and played game blunder
+            for u_check in (pz["best_uci"], pz["played_uci"]):
+                steps = pz["candidates"][u_check].get("steps", [])
+                self.assertGreaterEqual(len(steps), 1, f"Missing animated steps on {pz['id']} {u_check}")
+                b_sim = board.copy()
+                for st in steps:
+                    mv = chess.Move.from_uci(st["u"])
+                    self.assertIn(mv, b_sim.legal_moves, f"Illegal animated step {st['u']} in {pz['id']}")
+                    self.assertTrue(st["c"], f"Empty step caption in {pz['id']}")
+                    b_sim.push(mv)
+
             self.assertIn(pz["played_uci"], pz["candidates"])
             self.assertFalse(pz["candidates"][pz["played_uci"]]["ok"])
-            self.assertTrue(pz["solution"]["text"])
-            self.assertTrue(pz["solution"]["hint"])
 
 
 if __name__ == "__main__":

@@ -19,7 +19,12 @@ if str(ROOT_DIR) not in sys.path:
 
 import chess.engine
 
-from src.analyzer import compute_coaching_kpis, extract_puzzles_from_game, rank_and_select_puzzles
+from src.analyzer import (
+    compute_coaching_kpis,
+    enrich_puzzle_candidates,
+    extract_puzzles_from_game,
+    rank_and_select_puzzles,
+)
 from src.chesscom_client import sync_chesscom_data
 from src.config import (
     ANALYZED_CACHE_PATH,
@@ -29,6 +34,7 @@ from src.config import (
     MAX_PUZZLES_PUBLISHED,
     MONTHLY_CACHE_DIR,
     PUBLIC_DATA_PATH,
+    SCHEMA_VERSION,
     THINK_GATE_DEFAULT_SECONDS,
 )
 
@@ -47,14 +53,16 @@ def find_stockfish_binary() -> str | None:
     return None
 
 
-def load_analyzed_cache(cache_path: Path = ANALYZED_CACHE_PATH) -> dict[str, list[dict]]:
+def load_analyzed_cache(cache_path: Path = ANALYZED_CACHE_PATH) -> tuple[int, dict[str, list[dict]]]:
     if not cache_path.exists():
-        return {}
+        return SCHEMA_VERSION, {}
     try:
         data = json.loads(cache_path.read_text(encoding="utf-8"))
-        return data.get("games", {}) if isinstance(data, dict) else {}
-    except (json.JSONDecodeError, OSError):
-        return {}
+        if not isinstance(data, dict):
+            return SCHEMA_VERSION, {}
+        return int(data.get("schema_version", 1)), data.get("games", {})
+    except (json.JSONDecodeError, OSError, ValueError):
+        return SCHEMA_VERSION, {}
 
 
 def save_analyzed_cache(analyzed_map: dict[str, list[dict]], cache_path: Path = ANALYZED_CACHE_PATH) -> None:
@@ -63,9 +71,31 @@ def save_analyzed_cache(analyzed_map: dict[str, list[dict]], cache_path: Path = 
     keys = list(analyzed_map.keys())[-400:]
     trimmed = {k: analyzed_map[k] for k in keys}
     cache_path.write_text(
-        json.dumps({"schema_version": 1, "games": trimmed}, separators=(",", ":")),
+        json.dumps({"schema_version": SCHEMA_VERSION, "games": trimmed}, separators=(",", ":")),
         encoding="utf-8",
     )
+
+
+def re_enrich_cached_puzzle(pz: dict, eng: chess.engine.SimpleEngine) -> dict | None:
+    """Upgrade a cached puzzle in-place with v2 null-move threats, animated steps, and 2-stage hints."""
+    board_before = chess.Board(pz["fen"])
+    root_meta, solution, candidates = enrich_puzzle_candidates(
+        board_before=board_before,
+        played_uci=pz["played_uci"],
+        eng=eng,
+    )
+    played_cand = candidates.get(pz["played_uci"])
+    if not played_cand or played_cand["ok"]:
+        return None
+    pz["best_uci"] = root_meta["best_uci"]
+    pz["best_san"] = root_meta["best_san"]
+    pz["wp_before"] = root_meta["best_wp"]
+    pz["wp_played"] = played_cand["wp"]
+    pz["wp_drop"] = round(root_meta["best_wp"] - played_cand["wp"], 1)
+    pz["motif"] = played_cand["motif"]
+    pz["solution"] = solution
+    pz["candidates"] = candidates
+    return pz
 
 
 def main() -> None:
@@ -73,6 +103,7 @@ def main() -> None:
     parser.add_argument("--username", default=CHESSCOM_USERNAME)
     parser.add_argument("--max-new-games", type=int, default=MAX_NEW_GAMES_PER_RUN)
     parser.add_argument("--refresh-archives", action="store_true")
+    parser.add_argument("--re-enrich-cached", action="store_true")
     args = parser.parse_args()
 
     print(f"Syncing Chess.com archives for '{args.username}'...", flush=True)
@@ -84,7 +115,8 @@ def main() -> None:
     print(f"Loaded {len(games)} standard chess games.", flush=True)
 
     kpis = compute_coaching_kpis(games, stats, username=args.username)
-    analyzed_map = load_analyzed_cache()
+    cached_ver, analyzed_map = load_analyzed_cache()
+    needs_re_enrich = args.re_enrich_cached or (cached_ver < SCHEMA_VERSION)
 
     # Focus puzzle extraction on most recent Rapid & Blitz games
     eligible_rb = [g for g in games if g.get("time_class") in {"rapid", "blitz"} and g.get("url")]
@@ -100,16 +132,32 @@ def main() -> None:
     pending = all_pending[-args.max_new_games :] if args.max_new_games > 0 else []
     sf_bin = find_stockfish_binary()
 
-    if pending and sf_bin:
-        print(f"Analyzing {len(pending)} new Rapid/Blitz games with Stockfish ({sf_bin})...", flush=True)
+    if (pending or (needs_re_enrich and analyzed_map)) and sf_bin:
         eng = chess.engine.SimpleEngine.popen_uci(sf_bin)
         eng.configure({"Threads": 1, "Hash": 32})
         try:
-            for idx, g in enumerate(pending, 1):
-                pzs = extract_puzzles_from_game(g, eng, username=args.username)
-                analyzed_map[g["url"]] = pzs
-                if idx % 15 == 0 or idx == len(pending):
-                    print(f"  [{idx}/{len(pending)}] analyzed...", flush=True)
+            if needs_re_enrich and analyzed_map:
+                total_cached_pzs = sum(len(v) for v in analyzed_map.values())
+                print(f"Re-enriching {total_cached_pzs} cached puzzles to schema v{SCHEMA_VERSION}...", flush=True)
+                done_pzs = 0
+                for g_url in list(analyzed_map.keys()):
+                    upgraded = []
+                    for pz in analyzed_map[g_url]:
+                        up = re_enrich_cached_puzzle(pz, eng)
+                        if up is not None:
+                            upgraded.append(up)
+                        done_pzs += 1
+                        if done_pzs % 30 == 0:
+                            print(f"  Re-enriched {done_pzs}/{total_cached_pzs} puzzles...", flush=True)
+                    analyzed_map[g_url] = upgraded
+
+            if pending:
+                print(f"Analyzing {len(pending)} new Rapid/Blitz games with Stockfish ({sf_bin})...", flush=True)
+                for idx, g in enumerate(pending, 1):
+                    pzs = extract_puzzles_from_game(g, eng, username=args.username)
+                    analyzed_map[g["url"]] = pzs
+                    if idx % 15 == 0 or idx == len(pending):
+                        print(f"  [{idx}/{len(pending)}] analyzed...", flush=True)
         finally:
             eng.quit()
         save_analyzed_cache(analyzed_map)
@@ -129,7 +177,7 @@ def main() -> None:
 
     now_local = datetime.now(timezone.utc).astimezone(ZoneInfo(LOCAL_TIMEZONE))
     payload = {
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "generated_at": now_local.isoformat(timespec="seconds"),
         "generated_display": now_local.strftime("%b %d, %Y • %H:%M %Z"),
         "player": {
