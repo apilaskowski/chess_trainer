@@ -728,6 +728,151 @@ body {
   border: 1px solid rgba(15, 23, 42, 0.08);
 }
 
+/* Interactive Multi-Move Animated Line Player */
+.animator-box {
+  background: #ffffff;
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.animator-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.animator-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.animator-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.anim-ctrl-btn {
+  border: 1px solid var(--border-light);
+  background: var(--bg-app);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.anim-ctrl-btn:hover:not(:disabled) {
+  background: #e2e8f0;
+}
+
+.anim-ctrl-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.anim-ctrl-btn.anim-play-btn {
+  background: var(--primary-light);
+  border-color: var(--primary-border);
+  color: var(--primary-hover);
+}
+
+.anim-steps-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.anim-step-pill {
+  border: 1px solid var(--border-light);
+  background: var(--bg-app);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.anim-step-pill.active-step {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.anim-step-pill.active-step.bad-step {
+  background: #dc2626;
+  border-color: #dc2626;
+}
+
+.anim-step-pill.active-step.good-step {
+  background: #059669;
+  border-color: #059669;
+}
+
+.anim-caption-box {
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--text-main);
+  background: var(--bg-app);
+  border-left: 3px solid var(--primary);
+  padding: 7px 10px;
+  border-radius: 7px;
+}
+
+.anim-caption-box.bad-caption {
+  border-left-color: var(--bad-accent);
+}
+
+.anim-caption-box.good-caption {
+  border-left-color: var(--good-accent);
+}
+
+.inline-watch-btn {
+  align-self: flex-start;
+  margin-top: 2px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-app);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.inline-watch-btn:hover {
+  background: #e2e8f0;
+}
+
+.hint-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hint-stage-badge {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.85;
+}
+
 .compare-stack {
   display: flex;
   flex-direction: column;
